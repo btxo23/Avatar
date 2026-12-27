@@ -74,20 +74,60 @@ const LIVE_TOOLS = [
         parameters: {
           type: 'OBJECT',
           properties: {
-            titulo: {
-              type: 'STRING',
-              description: 'Título corto y claro del plan',
-            },
-            objetivo: {
-              type: 'STRING',
-              description: 'Objetivo detallado, contexto y restricciones del usuario',
-            },
+            titulo: { type: 'STRING', description: 'Título corto y claro del plan' },
+            objetivo: { type: 'STRING', description: 'Objetivo detallado y contexto del usuario' },
             tipo: {
               type: 'STRING',
               description: 'proyecto | cronograma | rutina | lluvia_de_ideas | estrategia',
             },
           },
           required: ['titulo', 'objetivo'],
+        },
+      },
+      {
+        name: 'agendar_evento_calendar',
+        description: 'Abre confirmación en pantalla para agendar un evento en Google Calendar.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            titulo: { type: 'STRING', description: 'Título del evento' },
+            inicio_iso: {
+              type: 'STRING',
+              description: 'Fecha/hora inicio ISO 8601 con zona horaria (ej. 2026-12-28T10:00:00-03:00)',
+            },
+            fin_iso: {
+              type: 'STRING',
+              description: 'Fecha/hora fin ISO 8601 con zona horaria',
+            },
+            descripcion: { type: 'STRING', description: 'Notas opcionales del evento' },
+          },
+          required: ['titulo', 'inicio_iso', 'fin_iso'],
+        },
+      },
+      {
+        name: 'preparar_correo_gmail',
+        description: 'Abre confirmación en pantalla para enviar un correo por Gmail.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            para: { type: 'STRING', description: 'Dirección de correo destinatario' },
+            asunto: { type: 'STRING', description: 'Asunto del correo' },
+            cuerpo: { type: 'STRING', description: 'Texto completo del correo' },
+          },
+          required: ['para', 'asunto', 'cuerpo'],
+        },
+      },
+      {
+        name: 'crear_tarea_google',
+        description: 'Abre confirmación en pantalla para crear una tarea en Google Tasks.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            titulo: { type: 'STRING', description: 'Título de la tarea' },
+            notas: { type: 'STRING', description: 'Detalles opcionales' },
+            fecha_limite_iso: { type: 'STRING', description: 'Fecha límite opcional ISO 8601' },
+          },
+          required: ['titulo'],
         },
       },
     ],
@@ -111,7 +151,12 @@ export async function handleLiveWebSocket(
     );
   }
 
-  let effectiveVoiceInstruction = VOICE_SYSTEM_INSTRUCTION;
+  const chileNow = new Date().toLocaleString('es-CL', {
+    timeZone: 'America/Santiago',
+    dateStyle: 'full',
+    timeStyle: 'short',
+  });
+  let effectiveVoiceInstruction = `${VOICE_SYSTEM_INSTRUCTION}\n\nFecha y hora actual en Chile (America/Santiago): ${chileNow}.`;
   if (!incognito && env.DB) {
     try {
       const memories = await getStorage(env).listMemories(35);
@@ -345,11 +390,22 @@ export async function handleLiveWebSocket(
           return;
         }
 
-        // Hito 2: Non-blocking tool calls from Gemini Live
+        // Hito 2 & 4: Tool calls from Gemini Live
         if (msg.toolCall?.functionCalls?.length) {
           for (const call of msg.toolCall.functionCalls) {
             if (call.name === 'generar_plan_estructurado') {
               runNonBlockingPlan(call);
+            } else if (
+              call.name === 'agendar_evento_calendar' ||
+              call.name === 'preparar_correo_gmail' ||
+              call.name === 'crear_tarea_google'
+            ) {
+              safeSendJson(serverWs, {
+                type: 'workspace_action',
+                actionId: call.id,
+                name: call.name,
+                args: call.args ?? {},
+              });
             }
           }
         }
@@ -463,6 +519,10 @@ export async function handleLiveWebSocket(
           text?: string;
           model?: string;
           planId?: string;
+          actionId?: string;
+          name?: string;
+          status?: string;
+          detail?: string;
         };
         if (msg.type === 'ping') {
           safeSendJson(serverWs, { type: 'pong' });
@@ -470,6 +530,23 @@ export async function handleLiveWebSocket(
         }
         if (msg.type === 'set_planner_model' && msg.model) {
           plannerModel = resolvePlannerModel(msg.model);
+          return;
+        }
+        if (msg.type === 'workspace_action_result' && msg.actionId && msg.name && upstreamWs && upstreamReady) {
+          safeSendJson(upstreamWs, {
+            toolResponse: {
+              functionResponses: [
+                {
+                  id: msg.actionId,
+                  name: msg.name,
+                  response: {
+                    status: msg.status || 'ok',
+                    detalle: msg.detail || '',
+                  },
+                },
+              ],
+            },
+          });
           return;
         }
         if (msg.type === 'cancel_plan') {

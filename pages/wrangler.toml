@@ -1,0 +1,14 @@
+name = "mi-avatar-ai"
+compatibility_date = "2025-02-14"
+pages_build_output_dir = "../frontend/dist"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "avatar-memory"
+database_id = "5768a43a-76b2-43f1-beb5-4cddf9e0f4f7"
+
+[vars]
+GEMINI_LIVE_MODEL = "gemini-live-1"
+GEMINI_CHAT_MODEL = "gemini-3.5-flash-lite"
+GEMINI_LIVE_VOICE = "Aoede"
+CORS_ORIGINS = ""

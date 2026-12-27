@@ -272,3 +272,35 @@ export async function extractMemories(
   }
   return res.json();
 }
+
+export interface UserSettings {
+  avatar_image: string | null;
+  google_client_id: string | null;
+}
+
+export async function fetchSettings(): Promise<UserSettings> {
+  const res = await fetch(apiUrl('/api/settings'), { credentials: 'include' });
+  if (!res.ok) return { avatar_image: null, google_client_id: null };
+  return res.json();
+}
+
+export async function saveSettings(
+  patch: Partial<UserSettings>,
+): Promise<void> {
+  const res = await fetch(apiUrl('/api/settings'), {
+    method: 'PUT',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) {
+    let detail = 'No se pudo guardar la configuración.';
+    try {
+      const body = await res.json();
+      if (typeof body?.detail === 'string') detail = body.detail;
+    } catch {
+      // ignore
+    }
+    throw new Error(detail);
+  }
+}

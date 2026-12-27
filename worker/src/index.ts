@@ -149,6 +149,64 @@ export default {
       return Response.json({ deleted }, { status: deleted ? 200 : 404, headers: corsHeaders });
     }
 
+    // 5b. Protected Settings (custom avatar image & public Google OAuth Client ID)
+    if (url.pathname === '/api/settings' && request.method === 'GET') {
+      const denied = await requireSession(request, env, corsHeaders);
+      if (denied) return denied;
+      const storage = getStorage(env);
+      const [avatarImage, googleClientId] = await Promise.all([
+        storage.getSetting('avatar_image'),
+        storage.getSetting('google_client_id'),
+      ]);
+      return Response.json(
+        {
+          avatar_image: avatarImage,
+          google_client_id: googleClientId,
+        },
+        { headers: corsHeaders },
+      );
+    }
+
+    if (url.pathname === '/api/settings' && request.method === 'PUT') {
+      const denied = await requireSession(request, env, corsHeaders);
+      if (denied) return denied;
+      let body: { avatar_image?: string | null; google_client_id?: string | null };
+      try {
+        body = (await request.json()) as {
+          avatar_image?: string | null;
+          google_client_id?: string | null;
+        };
+      } catch {
+        return Response.json({ detail: 'JSON inválido.' }, { status: 400, headers: corsHeaders });
+      }
+      const storage = getStorage(env);
+      if ('avatar_image' in body) {
+        if (!body.avatar_image) {
+          await storage.deleteSetting('avatar_image');
+        } else {
+          if (
+            !body.avatar_image.startsWith('data:image/') ||
+            body.avatar_image.length > 400_000
+          ) {
+            return Response.json(
+              { detail: 'Imagen inválida o demasiado grande (máx. ~300 KB comprimida).' },
+              { status: 400, headers: corsHeaders },
+            );
+          }
+          await storage.setSetting('avatar_image', body.avatar_image);
+        }
+      }
+      if ('google_client_id' in body) {
+        const cid = String(body.google_client_id ?? '').trim();
+        if (!cid) {
+          await storage.deleteSetting('google_client_id');
+        } else {
+          await storage.setSetting('google_client_id', cid.slice(0, 200));
+        }
+      }
+      return Response.json({ ok: true }, { headers: corsHeaders });
+    }
+
     // 6. Protected Memory CRUD + Extractor (Hito 3)
     if (url.pathname === '/api/memories' && request.method === 'GET') {
       const denied = await requireSession(request, env, corsHeaders);

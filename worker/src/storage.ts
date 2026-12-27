@@ -9,6 +9,10 @@ export interface StorageAdapter {
   listPlans(limit?: number): Promise<PlanRecord[]>;
   savePlan(plan: PlanRecord): Promise<PlanRecord>;
   deletePlan(id: string): Promise<boolean>;
+
+  getSetting(key: string): Promise<string | null>;
+  setSetting(key: string, value: string): Promise<void>;
+  deleteSetting(key: string): Promise<void>;
 }
 
 const VALID_CATEGORIES = new Set<MemoryCategory>([
@@ -99,6 +103,26 @@ class D1StorageAdapter implements StorageAdapter {
   async deletePlan(id: string): Promise<boolean> {
     const res = await this.db.prepare('DELETE FROM plans WHERE id = ?').bind(id).run();
     return Boolean(res.meta.changes);
+  }
+
+  async getSetting(key: string): Promise<string | null> {
+    const row = await this.db
+      .prepare('SELECT value FROM settings WHERE key = ?')
+      .bind(key)
+      .first<{ value: string }>();
+    return row?.value ?? null;
+  }
+
+  async setSetting(key: string, value: string): Promise<void> {
+    const now = new Date().toISOString();
+    await this.db
+      .prepare('INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)')
+      .bind(key, value, now)
+      .run();
+  }
+
+  async deleteSetting(key: string): Promise<void> {
+    await this.db.prepare('DELETE FROM settings WHERE key = ?').bind(key).run();
   }
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { LogOut, AlertTriangle, Bot, FileText, EyeOff, Eye } from 'lucide-react';
+import { LogOut, AlertTriangle, Bot, FileText, EyeOff, Eye, Calendar } from 'lucide-react';
 import {
   AuthStatus,
   MemoryCategory,
@@ -11,13 +11,22 @@ import {
   fetchAuthStatus,
   fetchMemories,
   fetchSavedPlans,
+  fetchSettings,
   getLiveWebSocketUrl,
   logoutSession,
+  saveSettings,
   sendFastChat,
   streamStructuredPlanRequest,
   updateMemory,
 } from './lib/api';
 import { LiveAudioManager } from './lib/audio';
+import {
+  clearAccessToken,
+  getAccessToken,
+  hasValidAccessToken,
+  resolveGoogleClientId,
+  revokeAccessToken,
+} from './services/googleAuth';
 import { AuthGate } from './components/AuthGate';
 import { AvatarCanvas, AvatarState } from './components/AvatarCanvas';
 import {
@@ -27,6 +36,11 @@ import {
 } from './components/VoiceControls';
 import { ChatPanel, TimelineMessage } from './components/ChatPanel';
 import { ArtifactsPanel, PlanArtifact, RightPanelTab } from './components/ArtifactsPanel';
+import {
+  PendingWorkspaceAction,
+  WorkspaceConfirmModal,
+  WorkspaceConnectModal,
+} from './components/WorkspaceModal';
 
 const TAB_STORAGE_KEY = 'avatar_mobile_tab';
 const RIGHT_TAB_STORAGE_KEY = 'avatar_right_tab';
@@ -63,6 +77,18 @@ export function App() {
   const [outputAudioLevel, setOutputAudioLevel] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
   const [selectedModel, setSelectedModel] = useState<SelectedModel>('flash-lite');
+
+  // Custom Avatar & Google Workspace state
+  const [customAvatarUrl, setCustomAvatarUrl] = useState<string | null>(null);
+  const [googleClientId, setGoogleClientId] = useState<string | null>(() =>
+    resolveGoogleClientId() || null,
+  );
+  const [workspaceConnected, setWorkspaceConnected] = useState<boolean>(() =>
+    hasValidAccessToken(),
+  );
+  const [showWorkspaceConnect, setShowWorkspaceConnect] = useState(false);
+  const [pendingWorkspaceAction, setPendingWorkspaceAction] =
+    useState<PendingWorkspaceAction | null>(null);
 
   // Hito 3: Persistent Memories, Plans & Incognito Mode
   const [incognito, setIncognito] = useState<boolean>(
@@ -121,8 +147,16 @@ export function App() {
   }, [rightTab]);
 
   const loadCloudData = useCallback(async () => {
-    const [mems, savedPlans] = await Promise.all([fetchMemories(), fetchSavedPlans()]);
+    const [mems, savedPlans, settings] = await Promise.all([
+      fetchMemories(),
+      fetchSavedPlans(),
+      fetchSettings(),
+    ]);
     setMemories(mems);
+    setCustomAvatarUrl(settings.avatar_image);
+    if (settings.google_client_id) {
+      setGoogleClientId(settings.google_client_id);
+    }
     setPlans(
       savedPlans.map((p) => ({
         id: p.id,
@@ -393,6 +427,12 @@ export function App() {
             msg.type === 'plan_error'
           ) {
             handlePlanEvent(msg);
+          } else if (msg.type === 'workspace_action') {
+            setPendingWorkspaceAction({
+              actionId: String(msg.actionId || ''),
+              name: msg.name,
+              args: (msg.args ?? {}) as Record<string, unknown>,
+            });
           } else if (msg.type === 'error') {
             setErrorBanner(msg.message || 'Error en la sesión de voz.');
             setConnectionStatus('error');
@@ -594,9 +634,58 @@ export function App() {
     [handlePlanEvent, messages, selectedModel],
   );
 
+  const handleUploadAvatar = useCallback(async (compressedDataUrl: string) => {
+    setCustomAvatarUrl(compressedDataUrl);
+    try {
+      await saveSettings({ avatar_image: compressedDataUrl });
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'No se pudo guardar la imagen.');
+    }
+  }, []);
+
+  const handleResetAvatar = useCallback(async () => {
+    setCustomAvatarUrl(null);
+    await saveSettings({ avatar_image: null }).catch(() => {});
+  }, []);
+
+  const handleSaveGoogleClientId = useCallback(async (cid: string) => {
+    setGoogleClientId(cid);
+    await saveSettings({ google_client_id: cid });
+  }, []);
+
+  const handleAuthorizeWorkspace = useCallback(async () => {
+    await getAccessToken({ interactive: true, clientId: googleClientId });
+    setWorkspaceConnected(true);
+    setShowWorkspaceConnect(false);
+  }, [googleClientId]);
+
+  const handleWorkspaceActionComplete = useCallback(
+    (result: { status: 'ok' | 'cancelled' | 'error'; detail: string }) => {
+      const action = pendingWorkspaceAction;
+      setPendingWorkspaceAction(null);
+      if (action && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'workspace_action_result',
+            actionId: action.actionId,
+            name: action.name,
+            status: result.status,
+            detail: result.detail,
+          }),
+        );
+      }
+      if (result.status === 'ok') {
+        showMemoryToast(result.detail.slice(0, 60));
+      }
+    },
+    [pendingWorkspaceAction, showMemoryToast],
+  );
+
   const handleLogout = useCallback(async () => {
     await stopVoiceSession(false);
     restPlanAbortRef.current?.abort();
+    clearAccessToken();
+    setWorkspaceConnected(false);
     await logoutSession();
     setAuth((prev) => ({ ...prev, authenticated: false }));
     setMessages([]);
@@ -646,6 +735,21 @@ export function App() {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowWorkspaceConnect(true)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              workspaceConnected
+                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+                : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700 hover:text-white'
+            }`}
+          >
+            <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">
+              {workspaceConnected ? 'Google conectado' : 'Google'}
+            </span>
+          </button>
+
           <button
             type="button"
             role="switch"
@@ -745,6 +849,9 @@ export function App() {
             <AvatarCanvas
               state={avatarState}
               audioLevel={avatarAudioLevel}
+              customImageUrl={customAvatarUrl}
+              onUploadImage={(dataUrl) => void handleUploadAvatar(dataUrl)}
+              onResetImage={() => void handleResetAvatar()}
               emotion={
                 isSpeaking
                   ? 'happy'
@@ -805,6 +912,28 @@ export function App() {
           />
         </div>
       </main>
+
+      {showWorkspaceConnect && (
+        <WorkspaceConnectModal
+          googleClientId={googleClientId}
+          connected={workspaceConnected}
+          onSaveClientId={handleSaveGoogleClientId}
+          onAuthorize={handleAuthorizeWorkspace}
+          onDisconnect={() => {
+            revokeAccessToken();
+            setWorkspaceConnected(false);
+          }}
+          onClose={() => setShowWorkspaceConnect(false)}
+        />
+      )}
+
+      {pendingWorkspaceAction && (
+        <WorkspaceConfirmModal
+          action={pendingWorkspaceAction}
+          googleClientId={googleClientId}
+          onComplete={handleWorkspaceActionComplete}
+        />
+      )}
     </div>
   );
 }
