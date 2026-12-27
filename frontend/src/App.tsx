@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { LogOut, AlertTriangle, Bot, FileText, EyeOff, Eye, Calendar } from 'lucide-react';
 import {
   AuthStatus,
+  AvatarMouthConfig,
   MemoryCategory,
   MemoryRecord,
   createMemory,
@@ -28,7 +29,11 @@ import {
   revokeAccessToken,
 } from './services/googleAuth';
 import { AuthGate } from './components/AuthGate';
-import { AvatarCanvas, AvatarState } from './components/AvatarCanvas';
+import {
+  AvatarCanvas,
+  AvatarState,
+  DEFAULT_MOUTH_CONFIG,
+} from './components/AvatarCanvas';
 import {
   ConnectionStatus,
   SelectedModel,
@@ -80,6 +85,7 @@ export function App() {
 
   // Custom Avatar, Voice & Google Workspace state
   const [customAvatarUrl, setCustomAvatarUrl] = useState<string | null>(null);
+  const [avatarMouth, setAvatarMouth] = useState<AvatarMouthConfig>(DEFAULT_MOUTH_CONFIG);
   const [liveVoice, setLiveVoice] = useState<string>('Aoede');
   const [googleClientId, setGoogleClientId] = useState<string | null>(() =>
     resolveGoogleClientId() || null,
@@ -155,6 +161,9 @@ export function App() {
     ]);
     setMemories(mems);
     setCustomAvatarUrl(settings.avatar_image);
+    if (settings.avatar_mouth) {
+      setAvatarMouth(settings.avatar_mouth);
+    }
     if (settings.live_voice) {
       setLiveVoice(settings.live_voice);
     }
@@ -652,6 +661,17 @@ export function App() {
     }
   }, []);
 
+  const mouthSaveTimerRef = useRef<number | null>(null);
+  const handleChangeMouthConfig = useCallback((cfg: AvatarMouthConfig) => {
+    setAvatarMouth(cfg);
+    if (mouthSaveTimerRef.current !== null) {
+      window.clearTimeout(mouthSaveTimerRef.current);
+    }
+    mouthSaveTimerRef.current = window.setTimeout(() => {
+      void saveSettings({ avatar_mouth: cfg }).catch(() => {});
+    }, 400);
+  }, []);
+
   const handleResetAvatar = useCallback(async () => {
     setCustomAvatarUrl(null);
     await saveSettings({ avatar_image: null }).catch(() => {});
@@ -859,8 +879,10 @@ export function App() {
               state={avatarState}
               audioLevel={avatarAudioLevel}
               customImageUrl={customAvatarUrl}
+              mouthConfig={avatarMouth}
               onUploadImage={(dataUrl) => void handleUploadAvatar(dataUrl)}
               onResetImage={() => void handleResetAvatar()}
+              onChangeMouthConfig={handleChangeMouthConfig}
               emotion={
                 isSpeaking
                   ? 'happy'

@@ -149,19 +149,29 @@ export default {
       return Response.json({ deleted }, { status: deleted ? 200 : 404, headers: corsHeaders });
     }
 
-    // 5b. Protected Settings (custom avatar image, live voice, & public Google OAuth Client ID)
+    // 5b. Protected Settings (custom avatar image, mouth config, live voice, & public Google OAuth Client ID)
     if (url.pathname === '/api/settings' && request.method === 'GET') {
       const denied = await requireSession(request, env, corsHeaders);
       if (denied) return denied;
       const storage = getStorage(env);
-      const [avatarImage, googleClientId, liveVoice] = await Promise.all([
+      const [avatarImage, googleClientId, liveVoice, avatarMouthRaw] = await Promise.all([
         storage.getSetting('avatar_image'),
         storage.getSetting('google_client_id'),
         storage.getSetting('live_voice'),
+        storage.getSetting('avatar_mouth'),
       ]);
+      let avatarMouth = null;
+      if (avatarMouthRaw) {
+        try {
+          avatarMouth = JSON.parse(avatarMouthRaw);
+        } catch {
+          avatarMouth = null;
+        }
+      }
       return Response.json(
         {
           avatar_image: avatarImage,
+          avatar_mouth: avatarMouth,
           google_client_id: googleClientId,
           live_voice: liveVoice || env.GEMINI_LIVE_VOICE || 'Aoede',
         },
@@ -174,12 +184,14 @@ export default {
       if (denied) return denied;
       let body: {
         avatar_image?: string | null;
+        avatar_mouth?: { x: number; y: number; width: number; mode: 'jaw' | 'cartoon' } | null;
         google_client_id?: string | null;
         live_voice?: string | null;
       };
       try {
         body = (await request.json()) as {
           avatar_image?: string | null;
+          avatar_mouth?: { x: number; y: number; width: number; mode: 'jaw' | 'cartoon' } | null;
           google_client_id?: string | null;
           live_voice?: string | null;
         };
@@ -201,6 +213,20 @@ export default {
             );
           }
           await storage.setSetting('avatar_image', body.avatar_image);
+        }
+      }
+      if ('avatar_mouth' in body) {
+        if (!body.avatar_mouth) {
+          await storage.deleteSetting('avatar_mouth');
+        } else {
+          const m = body.avatar_mouth;
+          const sanitized = {
+            x: Math.max(0.1, Math.min(0.9, Number(m.x) || 0.5)),
+            y: Math.max(0.15, Math.min(0.9, Number(m.y) || 0.68)),
+            width: Math.max(0.1, Math.min(0.5, Number(m.width) || 0.24)),
+            mode: m.mode === 'cartoon' ? 'cartoon' : 'jaw',
+          };
+          await storage.setSetting('avatar_mouth', JSON.stringify(sanitized));
         }
       }
       if ('google_client_id' in body) {

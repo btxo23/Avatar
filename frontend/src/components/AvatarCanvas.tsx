@@ -1,16 +1,26 @@
-import { ChangeEvent, useEffect, useRef, useState } from 'react';
-import { ImagePlus, RotateCcw } from 'lucide-react';
+import { ChangeEvent, PointerEvent, useEffect, useRef, useState } from 'react';
+import { ImagePlus, RotateCcw, SlidersHorizontal, Check } from 'lucide-react';
+import type { AvatarMouthConfig } from '../lib/api';
 
 export type AvatarState = 'idle' | 'listening' | 'speaking' | 'planning';
 export type AvatarEmotion = 'neutral' | 'happy' | 'focused' | 'curious';
+
+export const DEFAULT_MOUTH_CONFIG: AvatarMouthConfig = {
+  x: 0.5,
+  y: 0.68,
+  width: 0.24,
+  mode: 'jaw',
+};
 
 export interface AvatarCanvasProps {
   state: AvatarState;
   audioLevel: number;
   emotion?: AvatarEmotion;
   customImageUrl?: string | null;
+  mouthConfig?: AvatarMouthConfig;
   onUploadImage?: (compressedDataUrl: string) => void;
   onResetImage?: () => void;
+  onChangeMouthConfig?: (config: AvatarMouthConfig) => void;
   className?: string;
 }
 
@@ -44,7 +54,9 @@ const STATE_PALETTE: Record<
   },
 };
 
-function compressImageToDataUrl(file: File, maxSize = 384): Promise<string> {
+const CANVAS_SIZE = 384;
+
+function compressImageToDataUrl(file: File, maxSize = CANVAS_SIZE): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('No se pudo leer la imagen.'));
@@ -64,9 +76,9 @@ function compressImageToDataUrl(file: File, maxSize = 384): Promise<string> {
           return;
         }
         ctx.drawImage(img, sx, sy, side, side, 0, 0, maxSize, maxSize);
-        let dataUrl = canvas.toDataURL('image/webp', 0.82);
+        let dataUrl = canvas.toDataURL('image/webp', 0.84);
         if (!dataUrl.startsWith('data:image/webp')) {
-          dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+          dataUrl = canvas.toDataURL('image/jpeg', 0.84);
         }
         resolve(dataUrl);
       };
@@ -77,22 +89,186 @@ function compressImageToDataUrl(file: File, maxSize = 384): Promise<string> {
 }
 
 /**
+ * Draws the user-uploaded photo onto a 2D canvas with real-time 60 FPS mouth animation:
+ * - 'jaw' mode: shifts a feathered lower-lip/chin region downward proportional to audioLevel
+ *   over a soft dark mouth cavity (best for real photos & portraits).
+ * - 'cartoon' mode: renders a crisp expressive mouth aperture over the image when speaking
+ *   (best for illustrations, anime, or 2D characters).
+ */
+function renderPhotoWithLipSync(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  mouth: AvatarMouthConfig,
+  level: number,
+  calibrating: boolean,
+  ringColor: string,
+) {
+  const S = CANVAS_SIZE;
+  ctx.clearRect(0, 0, S, S);
+  ctx.drawImage(img, 0, 0, S, S);
+
+  const mx = mouth.x * S;
+  const my = mouth.y * S;
+  const rx = (mouth.width * S) / 2;
+  const effectiveOpen = Math.max(0, Math.min(1, level));
+
+  if (effectiveOpen > 0.025) {
+    if (mouth.mode === 'jaw') {
+      const openPx = Math.max(2, effectiveOpen * rx * 0.78);
+
+      // 1. Soft dark mouth cavity behind the moving jaw
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(mx, my + openPx * 0.35, rx * 0.88, openPx * 0.65 + 2, 0, 0, Math.PI * 2);
+      const cavityGrad = ctx.createRadialGradient(
+        mx,
+        my + openPx * 0.35,
+        1,
+        mx,
+        my + openPx * 0.35,
+        rx,
+      );
+      cavityGrad.addColorStop(0, 'rgba(24, 10, 14, 0.92)');
+      cavityGrad.addColorStop(0.68, 'rgba(38, 16, 20, 0.72)');
+      cavityGrad.addColorStop(1, 'rgba(38, 16, 20, 0)');
+      ctx.fillStyle = cavityGrad;
+      ctx.fill();
+      ctx.restore();
+
+      // 2. Feathered lower-lip & chin slice shifted downward
+      const jawHeight = rx * 1.45;
+      const jawWidth = rx * 1.45;
+      const offscreen = document.createElement('canvas');
+      offscreen.width = S;
+      offscreen.height = S;
+      const octx = offscreen.getContext('2d');
+      if (octx) {
+        octx.drawImage(img, 0, 0, S, S);
+        octx.globalCompositeOperation = 'destination-in';
+        const maskGrad = octx.createRadialGradient(
+          mx,
+          my + jawHeight * 0.45,
+          rx * 0.15,
+          mx,
+          my + jawHeight * 0.45,
+          jawWidth,
+        );
+        maskGrad.addColorStop(0, 'rgba(0,0,0,1)');
+        maskGrad.addColorStop(0.62, 'rgba(0,0,0,0.9)');
+        maskGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        octx.fillStyle = maskGrad;
+        octx.fillRect(mx - jawWidth, my - 1, jawWidth * 2, jawHeight * 1.6);
+
+        // Clip cleanly so only pixels at/below mouth line move down
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, my + openPx * 0.45, S, S - (my + openPx * 0.45));
+        ctx.clip();
+        ctx.drawImage(offscreen, 0, openPx);
+        ctx.restore();
+      }
+    } else {
+      // 'cartoon' mode: expressive stylized open mouth synced to audioLevel
+      const openRy = Math.max(4, effectiveOpen * rx * 0.72);
+      const openRx = rx * (0.78 + effectiveOpen * 0.25);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(mx, my + openRy * 0.25, openRx, openRy, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#230d14';
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(248, 250, 252, 0.75)';
+      ctx.stroke();
+
+      // Subtle tongue highlight inside mouth
+      if (openRy > 8) {
+        ctx.save();
+        ctx.clip();
+        ctx.beginPath();
+        ctx.ellipse(mx, my + openRy * 0.95, openRx * 0.65, openRy * 0.55, 0, 0, Math.PI * 2);
+        ctx.fillStyle = '#e1647d';
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+  }
+
+  // Calibration guide overlay when user is positioning the mouth
+  if (calibrating) {
+    ctx.save();
+    ctx.strokeStyle = ringColor;
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.ellipse(mx, my, rx, Math.max(10, rx * 0.42), 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.setLineDash([]);
+    ctx.fillStyle = ringColor;
+    ctx.beginPath();
+    ctx.arc(mx, my, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+/**
  * Decoupled Avatar component ($0 server cost).
  * Supports BOTH the default 2D SVG avatar and ANY user-uploaded image
- * with real-time audio-reactive halo, pulse, and equalizer bars.
+ * with real-time 60 FPS Canvas lip-sync, customizable mouth position, and aura glow.
  */
 export function AvatarCanvas({
   state,
   audioLevel,
   emotion = 'neutral',
   customImageUrl = null,
+  mouthConfig = DEFAULT_MOUTH_CONFIG,
   onUploadImage,
   onResetImage,
+  onChangeMouthConfig,
   className = '',
 }: AvatarCanvasProps) {
   const [blinking, setBlinking] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [calibrating, setCalibrating] = useState(false);
+  const [previewPhase, setPreviewPhase] = useState(0);
+  const [loadedImg, setLoadedImg] = useState<HTMLImageElement | null>(null);
 
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const draggingRef = useRef(false);
+
+  // Load uploaded image into HTMLImageElement for fast 60 FPS Canvas redraws
+  useEffect(() => {
+    if (!customImageUrl) {
+      setLoadedImg(null);
+      setCalibrating(false);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => setLoadedImg(img);
+    img.src = customImageUrl;
+  }, [customImageUrl]);
+
+  // Animated test pulse while user is calibrating mouth placement
+  useEffect(() => {
+    if (!calibrating) {
+      setPreviewPhase(0);
+      return;
+    }
+    let raf = 0;
+    const start = performance.now();
+    const loop = (now: number) => {
+      const t = (now - start) / 180;
+      setPreviewPhase(0.45 + 0.4 * Math.sin(t));
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [calibrating]);
+
+  // Natural periodic eye blink for SVG mode
   useEffect(() => {
     if (customImageUrl) return;
     let blinkTimeout: number | undefined;
@@ -116,6 +292,38 @@ export function AvatarCanvas({
     };
   }, [customImageUrl]);
 
+  const clampedLevel = Math.max(0, Math.min(1, audioLevel));
+  const palette = STATE_PALETTE[state];
+  const effectiveMouthLevel = calibrating
+    ? previewPhase
+    : state === 'speaking'
+      ? clampedLevel
+      : 0;
+
+  // Render uploaded photo + real-time lip-sync onto Canvas
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !loadedImg) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    renderPhotoWithLipSync(
+      ctx,
+      loadedImg,
+      mouthConfig,
+      effectiveMouthLevel,
+      calibrating,
+      palette.ring,
+    );
+  }, [loadedImg, mouthConfig, effectiveMouthLevel, calibrating, palette.ring]);
+
+  function updateMouthFromPointer(e: PointerEvent<HTMLCanvasElement>) {
+    if (!calibrating || !onChangeMouthConfig || !canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const x = Math.max(0.15, Math.min(0.85, (e.clientX - rect.left) / rect.width));
+    const y = Math.max(0.2, Math.min(0.88, (e.clientY - rect.top) / rect.height));
+    onChangeMouthConfig({ ...mouthConfig, x, y });
+  }
+
   async function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -123,13 +331,11 @@ export function AvatarCanvas({
     try {
       const compressed = await compressImageToDataUrl(file);
       onUploadImage(compressed);
+      setCalibrating(true);
     } catch {
       // ignore invalid image
     }
   }
-
-  const clampedLevel = Math.max(0, Math.min(1, audioLevel));
-  const palette = STATE_PALETTE[state];
 
   const auraRadius = 86 + clampedLevel * 12;
   const eyeScaleY = blinking ? 0.12 : state === 'listening' ? 1.08 : 1;
@@ -144,15 +350,13 @@ export function AvatarCanvas({
   const mouthOpen = state === 'speaking' ? Math.max(3, clampedLevel * 24) : 0;
   const mouthWidth = state === 'speaking' ? 22 + clampedLevel * 10 : 24;
 
-  const barMultipliers = [0.5, 0.85, 1.0, 0.8, 0.45];
-
   return (
     <div className={`relative flex flex-col items-center justify-center select-none ${className}`}>
       <div
         className="relative flex items-center justify-center rounded-full transition-transform duration-75"
         style={{
           boxShadow: `0 0 ${26 + clampedLevel * 40}px ${palette.glow}`,
-          transform: customImageUrl ? `scale(${1 + clampedLevel * 0.045})` : undefined,
+          transform: customImageUrl && !calibrating ? `scale(${1 + clampedLevel * 0.03})` : undefined,
         }}
       >
         {customImageUrl ? (
@@ -160,30 +364,26 @@ export function AvatarCanvas({
             className="relative h-44 w-44 overflow-hidden rounded-full border-[3px] bg-slate-900 sm:h-48 sm:w-48"
             style={{ borderColor: palette.ring }}
           >
-            <img
-              src={customImageUrl}
-              alt={`Avatar personalizado en estado ${palette.label}`}
-              className="h-full w-full object-cover"
+            <canvas
+              ref={canvasRef}
+              width={CANVAS_SIZE}
+              height={CANVAS_SIZE}
+              onPointerDown={(e) => {
+                if (!calibrating) return;
+                draggingRef.current = true;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                updateMouthFromPointer(e);
+              }}
+              onPointerMove={(e) => {
+                if (!draggingRef.current) return;
+                updateMouthFromPointer(e);
+              }}
+              onPointerUp={() => {
+                draggingRef.current = false;
+              }}
+              className={`h-full w-full touch-none ${calibrating ? 'cursor-crosshair' : ''}`}
+              aria-label={`Avatar personalizado en estado ${palette.label}`}
             />
-            {/* Audio-reactive equalizer overlay when speaking/listening */}
-            {(state === 'speaking' || (state === 'listening' && clampedLevel > 0.05)) && (
-              <div
-                aria-hidden="true"
-                className="absolute inset-x-0 bottom-2.5 flex items-end justify-center gap-1"
-              >
-                {barMultipliers.map((mult, idx) => (
-                  <span
-                    key={idx}
-                    className="w-1.5 rounded-full transition-all duration-75"
-                    style={{
-                      height: `${Math.max(5, Math.round(6 + clampedLevel * 22 * mult))}px`,
-                      backgroundColor: palette.ring,
-                      boxShadow: `0 0 8px ${palette.ring}`,
-                    }}
-                  />
-                ))}
-              </div>
-            )}
           </div>
         ) : (
           <svg
@@ -305,7 +505,7 @@ export function AvatarCanvas({
         )}
       </div>
 
-      {/* Status pill + Avatar image upload/reset controls */}
+      {/* Status pill + Avatar image upload / mouth calibration controls */}
       <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
         <span
           className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium tracking-wide ${palette.badge}`}
@@ -338,6 +538,30 @@ export function AvatarCanvas({
           </>
         )}
 
+        {customImageUrl && onChangeMouthConfig && (
+          <button
+            type="button"
+            onClick={() => setCalibrating((prev) => !prev)}
+            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+              calibrating
+                ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-200'
+                : 'border-slate-700 bg-slate-800/80 text-slate-300 hover:border-cyan-500/40 hover:text-cyan-200'
+            }`}
+          >
+            {calibrating ? (
+              <>
+                <Check className="h-3 w-3" aria-hidden="true" />
+                <span>Listo</span>
+              </>
+            ) : (
+              <>
+                <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+                <span>Ajustar boca</span>
+              </>
+            )}
+          </button>
+        )}
+
         {customImageUrl && onResetImage && (
           <button
             type="button"
@@ -350,6 +574,53 @@ export function AvatarCanvas({
           </button>
         )}
       </div>
+
+      {/* Inline Mouth Calibration Controls */}
+      {customImageUrl && calibrating && onChangeMouthConfig && (
+        <div className="mt-3 w-full max-w-xs space-y-2 rounded-xl border border-cyan-500/30 bg-slate-950/80 p-3 text-xs">
+          <p className="text-[11px] text-cyan-200">
+            Toca o arrastra sobre la foto para ubicar la boca.
+          </p>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => onChangeMouthConfig({ ...mouthConfig, mode: 'jaw' })}
+              className={`rounded-lg border py-1 text-[11px] font-medium transition ${
+                mouthConfig.mode === 'jaw'
+                  ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
+                  : 'border-slate-800 bg-slate-900 text-slate-400'
+              }`}
+            >
+              Mandíbula (foto)
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeMouthConfig({ ...mouthConfig, mode: 'cartoon' })}
+              className={`rounded-lg border py-1 text-[11px] font-medium transition ${
+                mouthConfig.mode === 'cartoon'
+                  ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
+                  : 'border-slate-800 bg-slate-900 text-slate-400'
+              }`}
+            >
+              Boca animada (dibujo)
+            </button>
+          </div>
+          <label className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+            <span>Ancho</span>
+            <input
+              type="range"
+              min={0.12}
+              max={0.44}
+              step={0.01}
+              value={mouthConfig.width}
+              onChange={(e) =>
+                onChangeMouthConfig({ ...mouthConfig, width: Number(e.target.value) })
+              }
+              className="w-36 accent-cyan-400"
+            />
+          </label>
+        </div>
+      )}
     </div>
   );
 }

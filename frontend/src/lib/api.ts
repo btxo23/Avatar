@@ -275,15 +275,30 @@ export async function extractMemories(
   return res.json();
 }
 
+export interface AvatarMouthConfig {
+  x: number;
+  y: number;
+  width: number;
+  mode: 'jaw' | 'cartoon';
+}
+
 export interface UserSettings {
   avatar_image: string | null;
+  avatar_mouth: AvatarMouthConfig | null;
   google_client_id: string | null;
   live_voice: string;
 }
 
 export async function fetchSettings(): Promise<UserSettings> {
   const res = await fetch(apiUrl('/api/settings'), { credentials: 'include' });
-  if (!res.ok) return { avatar_image: null, google_client_id: null, live_voice: 'Aoede' };
+  if (!res.ok) {
+    return {
+      avatar_image: null,
+      avatar_mouth: null,
+      google_client_id: null,
+      live_voice: 'Aoede',
+    };
+  }
   return res.json();
 }
 
