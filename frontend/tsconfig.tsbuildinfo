@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/components/ArtifactsPanel.tsx","./src/components/AuthGate.tsx","./src/components/AvatarCanvas.tsx","./src/components/ChatPanel.tsx","./src/components/VoiceControls.tsx","./src/lib/api.ts","./src/lib/audio.ts"],"version":"5.9.3"}

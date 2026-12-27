@@ -1,0 +1,15 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+README.md
+**/__pycache__
+**/*.pyc
+**/.venv
+**/venv
+frontend/node_modules
+frontend/dist
+frontend/.vite
+.pytest_cache
+.DS_Store
