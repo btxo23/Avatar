@@ -6,6 +6,7 @@ export interface TimelineMessage {
   role: 'user' | 'model';
   text: string;
   source: 'chat' | 'voice';
+  speakerName?: string;
 }
 
 interface ChatPanelProps {
@@ -30,11 +31,14 @@ export function ChatPanel({
   onSaveLearnings,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState('');
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
+    const el = listRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [messages]);
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -45,8 +49,8 @@ export function ChatPanel({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col rounded-2xl border border-slate-800 bg-slate-900/70">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-2.5">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/70">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-2.5">
         <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
           <MessageSquare className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
           <span>Conversación</span>
@@ -79,37 +83,49 @@ export function ChatPanel({
         </div>
       </div>
 
-      <div className="flex-1 space-y-3 overflow-y-auto p-4">
+      <div ref={listRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-y-contain p-4">
         {messages.length === 0 ? (
           <div className="flex h-full min-h-28 flex-col items-center justify-center text-center text-xs text-slate-500">
             <p>Pulsa &ldquo;Hablar en vivo&rdquo; para conversar de lo que quieras</p>
-            <p className="mt-1">o escribe abajo para chatear o armar un plan.</p>
+            <p className="mt-1">o escribe abajo para chatear con tu avatar.</p>
           </div>
         ) : (
-          messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-            >
+          messages.map((msg) => {
+            const label =
+              msg.role === 'user' ? 'Tú' : msg.speakerName?.trim() || 'Asistente';
+            return (
               <div
-                className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed ${
-                  msg.role === 'user'
-                    ? 'border border-cyan-500/30 bg-cyan-500/20 text-cyan-50'
-                    : 'border border-slate-700/60 bg-slate-800/90 text-slate-100'
-                }`}
+                key={msg.id}
+                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
-                {msg.source === 'voice' && (
-                  <div className="mb-1 flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-slate-400">
-                    <AudioLines className="h-3 w-3" aria-hidden="true" />
-                    <span>Voz</span>
+                <div
+                  className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed ${
+                    msg.role === 'user'
+                      ? 'border border-cyan-500/30 bg-cyan-500/20 text-cyan-50'
+                      : 'border border-slate-700/60 bg-slate-800/90 text-slate-100'
+                  }`}
+                >
+                  <div className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold tracking-wide">
+                    <span
+                      className={
+                        msg.role === 'user' ? 'text-cyan-200' : 'text-cyan-300'
+                      }
+                    >
+                      {label}
+                    </span>
+                    {msg.source === 'voice' && (
+                      <span className="inline-flex items-center gap-0.5 text-[9px] font-medium uppercase tracking-wider text-slate-400">
+                        <AudioLines className="h-2.5 w-2.5" aria-hidden="true" />
+                        <span>Voz</span>
+                      </span>
+                    )}
                   </div>
-                )}
-                <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                  <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                </div>
               </div>
-            </div>
-          ))
+            );
+          })
         )}
-        <div ref={bottomRef} />
       </div>
 
       <form onSubmit={handleSubmit} className="border-t border-slate-800 p-3">

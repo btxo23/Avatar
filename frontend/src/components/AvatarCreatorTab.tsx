@@ -1,24 +1,31 @@
-import { ChangeEvent, useEffect, useRef, useState } from 'react';
+import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Trash2,
   Download,
   Upload,
-  Dices,
   Check,
   Image as ImageIcon,
   Volume2,
   VolumeX,
   Play,
   Loader2,
+  Search,
+  Sparkles,
+  Bot,
+  MessageCircle,
 } from 'lucide-react';
-import type { AvatarPreset3D, AvatarRecord, AvatarSpecies, AvatarType } from '../lib/api';
+import {
+  getApiBaseUrl,
+  type AvatarPreset3D,
+  type AvatarRecord,
+  type AvatarType,
+} from '../lib/api';
 import { GEMINI_LIVE_VOICES } from './VoiceControls';
 import { playVoicePreview } from '../lib/voicePreview';
 import {
   Avatar3DCanvas,
   DEFAULT_PRESET_3D,
-  SPECIES_PRESETS,
   exportProceduralAvatarToGlb,
 } from './Avatar3DCanvas';
 import { DEFAULT_MOUTH_CONFIG } from './AvatarCanvas';
@@ -34,56 +41,50 @@ interface AvatarCreatorTabProps {
   ) => Promise<void>;
   onActivateAvatar: (id: string) => Promise<void>;
   onDeleteAvatar: (id: string) => Promise<void>;
+  onUseNow?: () => void;
 }
 
-type CreatorCategory = 'raza' | 'rostro' | 'pelo' | 'estilo' | 'voz' | 'comportamiento';
+type StudioTab = 'catalogo' | 'robot' | 'voz' | 'comportamiento';
 
-const SPECIES_LIST: { id: AvatarSpecies; label: string; emoji: string; desc: string }[] = [
-  { id: 'human', label: 'Humano', emoji: '🧑', desc: 'Clásico personalizable' },
-  { id: 'elf', label: 'Elfo', emoji: '🧝', desc: 'Orejas puntiagudas' },
-  { id: 'cat', label: 'Gato', emoji: '🐱', desc: 'Orejas, hocico y bigotes' },
-  { id: 'fox', label: 'Zorro', emoji: '🦊', desc: 'Orejas largas y kitsune' },
-  { id: 'robot', label: 'Robot', emoji: '🤖', desc: 'Metal y visor LED' },
-  { id: 'alien', label: 'Alien', emoji: '👽', desc: 'Antenas y ojos cósmicos' },
-  { id: 'demon', label: 'Demonio', emoji: '😈', desc: 'Cuernos y ojos rasgados' },
-  { id: 'spirit', label: 'Espíritu', emoji: '👻', desc: 'Translúcido flotante' },
-];
+interface OsaCollection {
+  id: string;
+  name: string;
+  license?: string;
+  avatar_data_file: string;
+}
 
-const SKIN_SWATCHES = [
-  '#fde0c8', '#f1c29b', '#d99b6c', '#a96f45', '#6b4128',
-  '#f59e0b', '#ea580c', '#94a3b8', '#4ade80', '#dc2626', '#a5f3fc', '#c084fc',
-];
-const HAIR_SWATCHES = [
-  '#1a1615', '#4a3121', '#a1622e', '#d9b56c', '#e2e8f0', '#dc2626', '#38bdf8', '#a855f7', '#10b981',
-];
-const EYE_SWATCHES = ['#2563eb', '#10b981', '#facc15', '#f43f5e', '#c084fc', '#38bdf8', '#1e293b'];
-const SHIRT_SWATCHES = ['#0ea5e9', '#10b981', '#8b5cf6', '#f43f5e', '#f59e0b', '#334155', '#ec4899'];
+interface OsaAvatarItem {
+  id: string;
+  name: string;
+  description?: string;
+  thumbnail_url?: string;
+  model_file_url?: string;
+  format?: string;
+}
 
-function compressPhoto(file: File): Promise<string> {
+const OSA_RAW_BASE = 'https://raw.githubusercontent.com/ToxSam/open-source-avatars/main/data';
+
+const CHASSIS_SWATCHES = ['#94a3b8', '#e2e8f0', '#475569', '#1e293b', '#38bdf8', '#a78bfa', '#f59e0b', '#ef4444'];
+const LED_SWATCHES = ['#38bdf8', '#22d3ee', '#34d399', '#a855f7', '#f43f5e', '#facc15', '#fb923c', '#ffffff'];
+const ARMOR_SWATCHES = ['#0f172a', '#1e293b', '#0ea5e9', '#6366f1', '#10b981', '#dc2626', '#d97706', '#f8fafc'];
+
+function compressImageToDataUrl(file: File, maxSize = 384): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('No se pudo leer la imagen.'));
     reader.onload = () => {
       const img = new Image();
-      img.onerror = () => reject(new Error('Formato no soportado.'));
+      img.onerror = () => reject(new Error('Formato de imagen no soportado.'));
       img.onload = () => {
         const side = Math.min(img.width, img.height);
+        const sx = (img.width - side) / 2;
+        const sy = (img.height - side) / 2;
         const canvas = document.createElement('canvas');
-        canvas.width = 384;
-        canvas.height = 384;
+        canvas.width = maxSize;
+        canvas.height = maxSize;
         const ctx = canvas.getContext('2d');
         if (!ctx) return reject(new Error('Canvas error'));
-        ctx.drawImage(
-          img,
-          (img.width - side) / 2,
-          (img.height - side) / 2,
-          side,
-          side,
-          0,
-          0,
-          384,
-          384,
-        );
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, maxSize, maxSize);
         let url = canvas.toDataURL('image/webp', 0.84);
         if (!url.startsWith('data:image/webp')) url = canvas.toDataURL('image/jpeg', 0.84);
         resolve(url);
@@ -100,10 +101,11 @@ export function AvatarCreatorTab({
   onSaveAvatar,
   onActivateAvatar,
   onDeleteAvatar,
+  onUseNow,
 }: AvatarCreatorTabProps) {
   const initial = avatars.find((a) => a.id === activeAvatarId) ?? avatars[0] ?? null;
   const [editingId, setEditingId] = useState<string | null>(initial?.id ?? null);
-  const [subTab, setSubTab] = useState<CreatorCategory>('raza');
+  const [subTab, setSubTab] = useState<StudioTab>('catalogo');
 
   const [name, setName] = useState(initial?.name ?? 'Avatar 1');
   const [avatarType, setAvatarType] = useState<AvatarType>(initial?.avatar_type ?? '3d-custom');
@@ -111,6 +113,7 @@ export function AvatarCreatorTab({
   const [preset3d, setPreset3d] = useState<AvatarPreset3D>({
     ...DEFAULT_PRESET_3D,
     ...(initial?.preset_3d ?? {}),
+    species: 'robot',
   });
   const [voiceName, setVoiceName] = useState(initial?.voice_name ?? 'Aoede');
   const [voicePitch, setVoicePitch] = useState(initial?.voice_pitch ?? 1.0);
@@ -123,6 +126,17 @@ export function AvatarCreatorTab({
   const [previewingVoice, setPreviewingVoice] = useState(false);
   const [talkPreviewOn, setTalkPreviewOn] = useState(true);
   const [previewTalk, setPreviewTalk] = useState(0);
+
+  // Open Source Avatars (CC0 / Open-Source VRM) Catalog state
+  const [collections, setCollections] = useState<OsaCollection[]>([]);
+  const [activeCollectionId, setActiveCollectionId] = useState<string>('100avatars-r1');
+  const [catalogItems, setCatalogItems] = useState<OsaAvatarItem[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [visibleCount, setVisibleCount] = useState(24);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [selectedCatalogId, setSelectedCatalogId] = useState<string | null>(null);
 
   const glbInputRef = useRef<HTMLInputElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
@@ -138,21 +152,93 @@ export function AvatarCreatorTab({
     return () => window.clearInterval(id);
   }, [talkPreviewOn]);
 
-  function selectForEdit(av: AvatarRecord) {
+  useEffect(() => {
+    if (editingId && avatarType === '3d-file' && !glbBuffer) {
+      void loadModelFile(editingId).then((buf) => {
+        if (buf) setGlbBuffer(buf);
+      });
+    }
+  }, [editingId, avatarType, glbBuffer]);
+
+  // Load Open Source Avatars collections list once
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${OSA_RAW_BASE}/projects.json`)
+      .then((r) => {
+        if (!r.ok) throw new Error('No se pudo cargar el catálogo 3D.');
+        return r.json() as Promise<OsaCollection[]>;
+      })
+      .then((list) => {
+        if (cancelled) return;
+        const valid = list.filter((c) => Boolean(c.avatar_data_file));
+        setCollections(valid);
+        if (valid.length > 0 && !valid.some((c) => c.id === activeCollectionId)) {
+          setActiveCollectionId(valid[0].id);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCatalogError('No se pudo conectar con Open Source Avatars.');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Load avatars for the active collection
+  useEffect(() => {
+    const col = collections.find((c) => c.id === activeCollectionId);
+    if (!col) return;
+    let cancelled = false;
+    setCatalogLoading(true);
+    setCatalogError(null);
+    setVisibleCount(24);
+    fetch(`${OSA_RAW_BASE}/${col.avatar_data_file}`)
+      .then((r) => {
+        if (!r.ok) throw new Error('Error al cargar colección.');
+        return r.json() as Promise<OsaAvatarItem[]>;
+      })
+      .then((items) => {
+        if (cancelled) return;
+        const vrms = items.filter(
+          (it) =>
+            Boolean(it.model_file_url) &&
+            (!it.format || it.format.toUpperCase() === 'VRM' || it.model_file_url!.endsWith('.vrm')),
+        );
+        setCatalogItems(vrms);
+      })
+      .catch(() => {
+        if (!cancelled) setCatalogError('No se pudo cargar esta colección.');
+      })
+      .finally(() => {
+        if (!cancelled) setCatalogLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [collections, activeCollectionId]);
+
+  const filteredCatalog = useMemo(() => {
+    const q = catalogSearch.trim().toLowerCase();
+    if (!q) return catalogItems;
+    return catalogItems.filter(
+      (it) =>
+        it.name.toLowerCase().includes(q) ||
+        (it.description && it.description.toLowerCase().includes(q)),
+    );
+  }, [catalogItems, catalogSearch]);
+
+  function loadAvatarIntoEditor(av: AvatarRecord) {
     setEditingId(av.id);
     setName(av.name);
-    setAvatarType(av.avatar_type);
+    setAvatarType(av.avatar_type === 'svg' ? '3d-custom' : av.avatar_type);
     setImageData(av.image_data);
-    setPreset3d({ ...DEFAULT_PRESET_3D, ...(av.preset_3d ?? {}) });
+    setPreset3d({ ...DEFAULT_PRESET_3D, ...(av.preset_3d ?? {}), species: 'robot' });
     setVoiceName(av.voice_name);
     setVoicePitch(av.voice_pitch);
     setPersonality(av.personality);
-    setGlbName(av.avatar_type === '3d-file' ? 'Modelo guardado' : null);
-    if (av.avatar_type === '3d-file') {
-      void loadModelFile(av.id).then((buf) => setGlbBuffer(buf));
-    } else {
-      setGlbBuffer(null);
-    }
+    setGlbBuffer(null);
+    setGlbName(null);
+    setSelectedCatalogId(null);
   }
 
   function startNewAvatar() {
@@ -160,54 +246,40 @@ export function AvatarCreatorTab({
     setName(`Avatar ${avatars.length + 1}`);
     setAvatarType('3d-custom');
     setImageData(null);
-    setPreset3d({
-      ...DEFAULT_PRESET_3D,
-      shirtColor: SHIRT_SWATCHES[avatars.length % SHIRT_SWATCHES.length],
-    });
-    setVoiceName(GEMINI_LIVE_VOICES[avatars.length % GEMINI_LIVE_VOICES.length].id);
+    setPreset3d({ ...DEFAULT_PRESET_3D });
+    setVoiceName('Aoede');
     setVoicePitch(1.0);
     setPersonality('');
     setGlbBuffer(null);
     setGlbName(null);
-    setSubTab('raza');
+    setSelectedCatalogId(null);
+    setSubTab('catalogo');
   }
 
-  function applySpecies(sp: AvatarSpecies) {
-    setAvatarType('3d-custom');
-    setPreset3d((prev) => ({
-      ...prev,
-      ...SPECIES_PRESETS[sp],
-      species: sp,
-    }));
-  }
-
-  function randomizeAvatar() {
-    const sp = SPECIES_LIST[Math.floor(Math.random() * SPECIES_LIST.length)].id;
-    const hairStyles: AvatarPreset3D['hairStyle'][] = [
-      'short', 'long', 'bun', 'curly', 'spiky', 'mohawk', 'none',
-    ];
-    const headgears: NonNullable<AvatarPreset3D['headgear']>[] = [
-      'none', 'horns', 'halo', 'crown', 'antennae',
-    ];
-    const glassesList: AvatarPreset3D['glasses'][] = ['none', 'round', 'square', 'cyber'];
-    setAvatarType('3d-custom');
-    setPreset3d({
-      ...DEFAULT_PRESET_3D,
-      ...SPECIES_PRESETS[sp],
-      species: sp,
-      headWidth: Number((0.9 + Math.random() * 0.22).toFixed(2)),
-      eyeSize: Number((0.88 + Math.random() * 0.3).toFixed(2)),
-      eyeColor: EYE_SWATCHES[Math.floor(Math.random() * EYE_SWATCHES.length)],
-      hairStyle: hairStyles[Math.floor(Math.random() * hairStyles.length)],
-      hairColor: HAIR_SWATCHES[Math.floor(Math.random() * HAIR_SWATCHES.length)],
-      headgear:
-        SPECIES_PRESETS[sp].headgear && SPECIES_PRESETS[sp].headgear !== 'none'
-          ? SPECIES_PRESETS[sp].headgear
-          : headgears[Math.floor(Math.random() * headgears.length)],
-      glasses: glassesList[Math.floor(Math.random() * glassesList.length)],
-      shirtColor: SHIRT_SWATCHES[Math.floor(Math.random() * SHIRT_SWATCHES.length)],
-      headphones: Math.random() > 0.65,
-    });
+  async function handleSelectCatalogVrm(item: OsaAvatarItem) {
+    if (!item.model_file_url || downloadingId) return;
+    setDownloadingId(item.id);
+    setCatalogError(null);
+    try {
+      const base = getApiBaseUrl();
+      const res = await fetch(
+        `${base}/api/vrm-proxy?url=${encodeURIComponent(item.model_file_url)}`,
+        { credentials: 'include' },
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = await res.arrayBuffer();
+      setGlbBuffer(buf);
+      setGlbName(`${item.name}.vrm`);
+      setAvatarType('3d-file');
+      setSelectedCatalogId(item.id);
+      if (!editingId || name.startsWith('Avatar ')) {
+        setName(item.name);
+      }
+    } catch {
+      setCatalogError(`No se pudo descargar "${item.name}". Prueba otro modelo del catálogo.`);
+    } finally {
+      setDownloadingId(null);
+    }
   }
 
   async function handleGlbUpload(e: ChangeEvent<HTMLInputElement>) {
@@ -218,33 +290,35 @@ export function AvatarCreatorTab({
     setGlbBuffer(buf);
     setGlbName(file.name);
     setAvatarType('3d-file');
+    setSelectedCatalogId(null);
   }
 
   async function handlePhotoUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const dataUrl = await compressPhoto(file);
+    const dataUrl = await compressImageToDataUrl(file);
     setImageData(dataUrl);
     setAvatarType('image');
+    setSelectedCatalogId(null);
   }
 
-  async function handleSave() {
+  async function handleSave(andUseNow: boolean) {
     setSaving(true);
     try {
-      const existing = avatars.find((a) => a.id === editingId);
+      const existingMouth =
+        avatars.find((a) => a.id === editingId)?.mouth_config ?? DEFAULT_MOUTH_CONFIG;
       await onSaveAvatar(
         editingId,
         {
-          name: name.trim() || 'Avatar',
+          name: name.trim() || 'Mi Avatar',
           avatar_type: avatarType,
           image_data: avatarType === 'image' ? imageData : null,
-          mouth_config:
-            avatarType === 'image' ? (existing?.mouth_config ?? DEFAULT_MOUTH_CONFIG) : null,
-          preset_3d: avatarType === '3d-custom' ? preset3d : null,
+          mouth_config: existingMouth,
+          preset_3d: avatarType === '3d-custom' ? { ...preset3d, species: 'robot' } : null,
           voice_name: voiceName,
           voice_pitch: voicePitch,
-          personality,
+          personality: personality.trim(),
           is_active: true,
         },
         avatarType === '3d-file' ? glbBuffer : null,
@@ -253,7 +327,10 @@ export function AvatarCreatorTab({
         await saveModelFile(editingId, glbBuffer);
       }
       setSavedNotice(true);
-      window.setTimeout(() => setSavedNotice(false), 2500);
+      window.setTimeout(() => setSavedNotice(false), 1800);
+      if (andUseNow && onUseNow) {
+        onUseNow();
+      }
     } finally {
       setSaving(false);
     }
@@ -263,126 +340,150 @@ export function AvatarCreatorTab({
     await deleteModelFile(id).catch(() => {});
     await onDeleteAvatar(id);
     const remaining = avatars.filter((a) => a.id !== id);
-    if (remaining.length > 0) selectForEdit(remaining[0]);
+    if (remaining[0]) loadAvatarIntoEditor(remaining[0]);
     else startNewAvatar();
   }
 
   return (
-    <div className="flex flex-1 flex-col overflow-hidden">
-      {/* Saved Speakers Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/40 px-4 py-2">
-        <div className="flex items-center gap-1.5 overflow-x-auto">
-          {avatars.map((av, idx) => (
-            <button
-              key={av.id}
-              type="button"
-              onClick={() => selectForEdit(av)}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                editingId === av.id
-                  ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-200'
-                  : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700'
-              }`}
-            >
-              <span className="font-mono text-[10px] opacity-70">#{idx + 1}</span>
-              <span>{av.name}</span>
-              {av.id === activeAvatarId && (
-                <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
-              )}
-            </button>
-          ))}
+    <div className="flex h-full flex-col gap-3 overflow-y-auto p-3 sm:p-4">
+      {/* Top Bar: Saved Speakers Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {avatars.map((av, idx) => {
+            const isSelected = editingId === av.id;
+            const isActive = activeAvatarId === av.id;
+            return (
+              <button
+                key={av.id}
+                type="button"
+                onClick={() => {
+                  loadAvatarIntoEditor(av);
+                  void onActivateAvatar(av.id);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
+                  isSelected
+                    ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                    : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600'
+                }`}
+              >
+                <span className="font-mono text-[10px] opacity-70">#{idx + 1}</span>
+                <span className="max-w-28 truncate">{av.name}</span>
+                {isActive && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" title="Activo" />
+                )}
+              </button>
+            );
+          })}
           <button
             type="button"
             onClick={startNewAvatar}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-dashed border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-xs font-medium text-cyan-300 hover:bg-cyan-500/20"
+            className={`inline-flex items-center gap-1 rounded-full border border-dashed px-3 py-1 text-xs font-medium transition ${
+              editingId === null
+                ? 'border-cyan-400 bg-cyan-500/15 text-cyan-200'
+                : 'border-slate-700 text-slate-400 hover:border-cyan-500/50 hover:text-cyan-200'
+            }`}
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Nuevo</span>
+            <span>Nuevo avatar</span>
           </button>
         </div>
-
-        <button
-          type="button"
-          onClick={randomizeAvatar}
-          className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-500/20"
-        >
-          <Dices className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Sorpréndeme</span>
-        </button>
       </div>
 
-      {/* Main Split Creator Layout */}
-      <div className="grid flex-1 gap-4 overflow-y-auto p-4 xl:grid-cols-12">
-        {/* Left: 3D Interactive Stage (drag 360°) */}
-        <div className="flex flex-col items-center gap-3 xl:col-span-5">
-          <div className="relative flex h-56 w-56 items-center justify-center overflow-hidden rounded-full border-2 border-cyan-500/60 bg-gradient-to-b from-slate-900 to-slate-950 shadow-xl">
-            {avatarType === '3d-custom' || avatarType === '3d-file' ? (
-              <Avatar3DCanvas
-                mode={avatarType}
-                preset3d={preset3d}
-                modelBuffer={glbBuffer}
-                state={talkPreviewOn ? 'speaking' : 'idle'}
-                audioLevel={previewTalk}
-                sizeClass="h-56 w-56"
-                interactive
+      {/* Main Studio Area: Live 360° Stage (Left) + RPG Catalog / Robot / Voice / Behavior (Right) */}
+      <div className="grid flex-1 grid-cols-1 gap-4 xl:grid-cols-12">
+        {/* Left: Large Interactive 360° Stage */}
+        <div className="flex flex-col items-center justify-between rounded-2xl border border-slate-800 bg-gradient-to-b from-slate-900 via-slate-950 to-slate-950 p-4 xl:col-span-5">
+          <div className="flex w-full items-center justify-between text-[11px] text-slate-400">
+            <span className="truncate font-medium text-slate-200">{name || 'Vista previa'}</span>
+            <button
+              type="button"
+              onClick={() => setTalkPreviewOn((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
+                talkPreviewOn
+                  ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
+                  : 'border-slate-700 bg-slate-900 text-slate-400'
+              }`}
+            >
+              {talkPreviewOn ? <Volume2 className="h-3 w-3" /> : <VolumeX className="h-3 w-3" />}
+              <span>{talkPreviewOn ? 'Probando boca' : 'Boca quieta'}</span>
+            </button>
+          </div>
+
+          <div className="relative my-3 flex items-center justify-center">
+            {downloadingId && (
+              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 rounded-full bg-slate-950/80 backdrop-blur-sm">
+                <Loader2 className="h-7 w-7 animate-spin text-cyan-400" />
+                <span className="text-[11px] font-medium text-cyan-200">Cargando VRM 3D...</span>
+              </div>
+            )}
+
+            {avatarType === 'image' && imageData ? (
+              <img
+                src={imageData}
+                alt={name}
+                className="h-56 w-56 rounded-full border-2 border-cyan-500/50 object-cover shadow-lg shadow-cyan-500/10"
               />
-            ) : avatarType === 'image' && imageData ? (
-              <img src={imageData} alt={name} className="h-full w-full object-cover" />
             ) : (
-              <span className="text-xs text-slate-400">Vista SVG en el panel izquierdo</span>
+              <div className="rounded-full border-2 border-cyan-500/40 bg-slate-950 shadow-xl shadow-cyan-500/10">
+                <Avatar3DCanvas
+                  mode={avatarType === '3d-file' ? '3d-file' : '3d-custom'}
+                  preset3d={preset3d}
+                  modelBuffer={glbBuffer}
+                  state={talkPreviewOn ? 'speaking' : 'idle'}
+                  audioLevel={previewTalk}
+                  sizeClass="h-56 w-56 sm:h-64 sm:w-64"
+                  interactive
+                />
+              </div>
             )}
           </div>
 
-          <p className="text-center text-[11px] text-slate-400">
-            {avatarType === '3d-custom' || avatarType === '3d-file'
-              ? 'Arrastra el avatar para rotarlo 360°'
-              : 'Para ajustar la boca de la foto, guárdala y pulsa "Ajustar boca" a la izquierda.'}
+          <p className="mb-3 text-center text-[10px] text-slate-500">
+            {avatarType === 'image'
+              ? 'La posición de la boca se ajusta en la pantalla Hablar.'
+              : 'Arrastra sobre el personaje para girarlo 360°.'}
           </p>
 
-          <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px]">
+          {/* Upload / Export Actions */}
+          <div className="grid w-full grid-cols-2 gap-1.5 text-[11px]">
             <button
               type="button"
-              onClick={() => setTalkPreviewOn((p) => !p)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-slate-200 hover:bg-slate-800"
+              onClick={() => glbInputRef.current?.click()}
+              className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-medium text-slate-200 hover:border-cyan-500/50 hover:text-cyan-200"
             >
-              {talkPreviewOn ? <Volume2 className="h-3 w-3 text-cyan-400" /> : <VolumeX className="h-3 w-3" />}
-              <span>{talkPreviewOn ? 'Boca activa' : 'Boca quieta'}</span>
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Subir .vrm / .glb</span>
             </button>
             <button
               type="button"
               onClick={() => photoInputRef.current?.click()}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-slate-200 hover:bg-slate-800"
+              className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-medium text-slate-200 hover:border-cyan-500/50 hover:text-cyan-200"
             >
-              <ImageIcon className="h-3 w-3 text-emerald-400" />
-              <span>Usar foto</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => glbInputRef.current?.click()}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-slate-200 hover:bg-slate-800"
-            >
-              <Upload className="h-3 w-3 text-amber-400" />
-              <span>Subir .glb/.vrm</span>
+              <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Subir foto</span>
             </button>
             {avatarType === '3d-custom' && (
               <button
                 type="button"
                 onClick={() => void exportProceduralAvatarToGlb(preset3d, name)}
-                className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-cyan-200 hover:bg-cyan-500/20"
+                className="col-span-2 inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 font-medium text-emerald-200 hover:bg-emerald-500/20"
               >
-                <Download className="h-3 w-3" />
-                <span>.glb</span>
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Descargar Robot como .glb</span>
               </button>
             )}
           </div>
 
-          {avatarType === '3d-file' && glbName && (
-            <span className="text-[11px] text-emerald-300">Modelo 3D: {glbName}</span>
+          {glbName && avatarType === '3d-file' && (
+            <p className="mt-1.5 truncate text-[10px] text-emerald-300">
+              Modelo listo: {glbName} (se sincroniza en la nube al guardar)
+            </p>
           )}
 
           <input
             ref={glbInputRef}
             type="file"
-            accept=".glb,.vrm"
+            accept=".glb,.vrm,.gltf"
             onChange={(e) => void handleGlbUpload(e)}
             className="hidden"
           />
@@ -395,24 +496,22 @@ export function AvatarCreatorTab({
           />
         </div>
 
-        {/* Right: Game-style Category Sub-Tabs */}
-        <div className="flex flex-col gap-3 xl:col-span-7">
-          <div className="grid grid-cols-3 gap-1 rounded-xl border border-slate-800 bg-slate-950/70 p-1 text-[11px] sm:grid-cols-6">
+        {/* Right: 4 Clean Sub-Tabs (Catálogo 3D RPG, Robot Clásico, Voz, Comportamiento) */}
+        <div className="flex min-h-0 flex-col gap-3 xl:col-span-7">
+          <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-800 bg-slate-950/70 p-1 text-[11px] sm:grid-cols-4">
             {(
               [
-                ['raza', 'Raza'],
-                ['rostro', 'Rostro'],
-                ['pelo', 'Pelo'],
-                ['estilo', 'Estilo'],
+                ['catalogo', 'Catálogo 3D'],
+                ['robot', 'Robot'],
                 ['voz', 'Voz'],
                 ['comportamiento', 'Comportamiento'],
-              ] as [CreatorCategory, string][]
+              ] as [StudioTab, string][]
             ).map(([id, label]) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => setSubTab(id)}
-                className={`rounded-lg px-1 py-1.5 font-semibold transition ${
+                className={`rounded-lg px-2 py-1.5 font-semibold transition ${
                   subTab === id
                     ? 'bg-cyan-500/20 text-cyan-200'
                     : 'text-slate-400 hover:text-slate-200'
@@ -423,202 +522,156 @@ export function AvatarCreatorTab({
             ))}
           </div>
 
-          {/* Sub-tab content */}
-          <div className="flex-1 space-y-3 rounded-xl border border-slate-800 bg-slate-950/50 p-3.5 text-xs">
-            {subTab === 'raza' && (
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {SPECIES_LIST.map((sp) => {
-                  const selected = avatarType === '3d-custom' && (preset3d.species ?? 'human') === sp.id;
-                  return (
+          <div className="flex-1 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/50 p-3.5 text-xs">
+            {/* TAB 1: REAL 3D VRM CATALOG (Open Source Avatars CC0/Open-Source) */}
+            {subTab === 'catalogo' && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-cyan-200">
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Modelos 3D VRM reales (Open Source, $0)</span>
+                  </div>
+                  <div className="relative flex-1 sm:max-w-52">
+                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+                    <input
+                      value={catalogSearch}
+                      onChange={(e) => setCatalogSearch(e.target.value)}
+                      placeholder="Buscar: cyber, devil, cat..."
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1 pr-2.5 pl-8 text-[11px] text-slate-100 outline-none focus:border-cyan-400"
+                    />
+                  </div>
+                </div>
+
+                {/* Collection Pills */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  {collections.map((c) => (
                     <button
-                      key={sp.id}
+                      key={c.id}
                       type="button"
-                      onClick={() => applySpecies(sp.id)}
-                      className={`flex flex-col items-center rounded-xl border p-2.5 text-center transition ${
-                        selected
-                          ? 'border-cyan-500/70 bg-cyan-500/15 text-cyan-100'
-                          : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700'
+                      onClick={() => setActiveCollectionId(c.id)}
+                      className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-medium transition ${
+                        activeCollectionId === c.id
+                          ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                          : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-slate-200'
                       }`}
                     >
-                      <span className="text-xl">{sp.emoji}</span>
-                      <span className="mt-1 text-xs font-semibold">{sp.label}</span>
-                      <span className="mt-0.5 text-[10px] text-slate-400">{sp.desc}</span>
+                      {c.name}
                     </button>
-                  );
-                })}
+                  ))}
+                </div>
+
+                {catalogError && (
+                  <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+                    {catalogError}
+                  </p>
+                )}
+
+                {catalogLoading ? (
+                  <div className="flex items-center justify-center gap-2 py-12 text-slate-400">
+                    <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+                    <span>Cargando galería 3D...</span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="grid max-h-[340px] grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3 md:grid-cols-4">
+                      {filteredCatalog.slice(0, visibleCount).map((item) => {
+                        const isPicked = selectedCatalogId === item.id;
+                        const isBusy = downloadingId === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            disabled={Boolean(downloadingId)}
+                            onClick={() => void handleSelectCatalogVrm(item)}
+                            className={`group relative flex flex-col overflow-hidden rounded-xl border text-left transition ${
+                              isPicked
+                                ? 'border-cyan-400 bg-cyan-500/15 ring-1 ring-cyan-400/50'
+                                : 'border-slate-800 bg-slate-900/90 hover:border-cyan-500/50'
+                            }`}
+                          >
+                            <div className="relative aspect-square w-full overflow-hidden bg-slate-950">
+                              {item.thumbnail_url ? (
+                                <img
+                                  src={item.thumbnail_url}
+                                  alt={item.name}
+                                  loading="lazy"
+                                  className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
+                                />
+                              ) : (
+                                <div className="flex h-full w-full items-center justify-center text-slate-600">
+                                  <Bot className="h-8 w-8" />
+                                </div>
+                              )}
+                              {isBusy && (
+                                <div className="absolute inset-0 flex items-center justify-center bg-slate-950/75">
+                                  <Loader2 className="h-5 w-5 animate-spin text-cyan-400" />
+                                </div>
+                              )}
+                            </div>
+                            <div className="px-2 py-1.5">
+                              <div className="truncate text-[11px] font-semibold text-slate-100">
+                                {item.name}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {filteredCatalog.length > visibleCount && (
+                      <button
+                        type="button"
+                        onClick={() => setVisibleCount((c) => c + 24)}
+                        className="w-full rounded-lg border border-slate-800 bg-slate-900 py-1.5 text-[11px] font-medium text-slate-300 hover:border-slate-700 hover:text-white"
+                      >
+                        Ver más modelos ({filteredCatalog.length - visibleCount} restantes)
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
             )}
 
-            {subTab === 'rostro' && (
-              <div className="space-y-3">
-                <div className="grid grid-cols-2 gap-3">
-                  <label className="space-y-1 text-[11px] text-slate-300">
-                    <span>Ancho cabeza ({(preset3d.headWidth ?? 1).toFixed(2)})</span>
-                    <input
-                      type="range"
-                      min={0.85}
-                      max={1.2}
-                      step={0.02}
-                      value={preset3d.headWidth ?? 1}
-                      onChange={(e) =>
-                        setPreset3d({ ...preset3d, headWidth: Number(e.target.value) })
-                      }
-                      className="w-full accent-cyan-400"
-                    />
-                  </label>
-                  <label className="space-y-1 text-[11px] text-slate-300">
-                    <span>Tamaño ojos ({(preset3d.eyeSize ?? 1).toFixed(2)})</span>
-                    <input
-                      type="range"
-                      min={0.78}
-                      max={1.35}
-                      step={0.03}
-                      value={preset3d.eyeSize ?? 1}
-                      onChange={(e) =>
-                        setPreset3d({ ...preset3d, eyeSize: Number(e.target.value) })
-                      }
-                      className="w-full accent-cyan-400"
-                    />
-                  </label>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] text-slate-400">Estilo de ojos</span>
-                  <div className="flex flex-wrap gap-1">
-                    {(
-                      [
-                        ['anime', 'Anime'],
-                        ['normal', 'Normal'],
-                        ['cat', 'Felino'],
-                        ['visor', 'Visor'],
-                        ['star', 'Estrella'],
-                      ] as [NonNullable<AvatarPreset3D['eyeStyle']>, string][]
-                    ).map(([id, label]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => setPreset3d({ ...preset3d, eyeStyle: id })}
-                        className={`rounded-lg border px-2 py-1 text-[11px] ${
-                          (preset3d.eyeStyle ?? 'anime') === id
-                            ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
-                            : 'border-slate-800 bg-slate-900 text-slate-400'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
+            {/* TAB 2: BUILT-IN ROBOT (User's Favorite Preset) */}
+            {subTab === 'robot' && (
+              <div className="space-y-3.5">
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-3 py-2">
+                  <div className="flex items-center gap-2 text-cyan-100">
+                    <Bot className="h-4 w-4 text-cyan-300" />
+                    <span className="font-semibold">Robot 3D Clásico</span>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAvatarType('3d-custom');
+                      setSelectedCatalogId(null);
+                    }}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                      avatarType === '3d-custom'
+                        ? 'bg-cyan-500 text-slate-950'
+                        : 'border border-cyan-500/40 text-cyan-200 hover:bg-cyan-500/20'
+                    }`}
+                  >
+                    {avatarType === '3d-custom' ? 'Seleccionado' : 'Usar Robot'}
+                  </button>
                 </div>
 
                 <div>
-                  <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-400">
-                    <span>Color de piel / pelaje / metal</span>
-                    <input
-                      type="color"
-                      value={preset3d.skinColor}
-                      onChange={(e) => setPreset3d({ ...preset3d, skinColor: e.target.value })}
-                      className="h-5 w-7 cursor-pointer rounded border-0 bg-transparent"
-                    />
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {SKIN_SWATCHES.map((c) => (
+                  <span className="mb-1.5 block text-[11px] text-slate-400">Color del chasis</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {CHASSIS_SWATCHES.map((c) => (
                       <button
                         key={c}
                         type="button"
-                        onClick={() => setPreset3d({ ...preset3d, skinColor: c })}
-                        className={`h-5 w-5 rounded-full border-2 ${
-                          preset3d.skinColor === c ? 'border-cyan-400 scale-110' : 'border-slate-700'
+                        onClick={() => {
+                          setAvatarType('3d-custom');
+                          setPreset3d({ ...preset3d, skinColor: c });
+                        }}
+                        className={`h-6 w-6 rounded-full border-2 ${
+                          preset3d.skinColor === c ? 'scale-110 border-cyan-400' : 'border-slate-700'
                         }`}
                         style={{ backgroundColor: c }}
-                        aria-label={`Color ${c}`}
-                      />
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] text-slate-400">Color de ojos</span>
-                  <div className="flex items-center gap-1.5">
-                    {EYE_SWATCHES.map((c) => (
-                      <button
-                        key={c}
-                        type="button"
-                        onClick={() => setPreset3d({ ...preset3d, eyeColor: c })}
-                        className={`h-5 w-5 rounded-full border-2 ${
-                          preset3d.eyeColor === c ? 'border-cyan-400 scale-110' : 'border-slate-700'
-                        }`}
-                        style={{ backgroundColor: c }}
-                        aria-label={`Ojos ${c}`}
-                      />
-                    ))}
-                  </div>
-                </div>
-
-                <label className="inline-flex items-center gap-2 text-[11px] text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(preset3d.blush)}
-                    onChange={(e) => setPreset3d({ ...preset3d, blush: e.target.checked })}
-                    className="accent-cyan-400"
-                  />
-                  <span>Rubor en mejillas</span>
-                </label>
-              </div>
-            )}
-
-            {subTab === 'pelo' && (
-              <div className="space-y-3">
-                <div>
-                  <span className="mb-1.5 block text-[11px] text-slate-400">Peinado</span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(
-                      [
-                        ['short', 'Corto'],
-                        ['long', 'Largo'],
-                        ['bun', 'Moño'],
-                        ['curly', 'Rizado'],
-                        ['spiky', 'Puntas'],
-                        ['mohawk', 'Mohawk'],
-                        ['none', 'Sin pelo'],
-                      ] as [AvatarPreset3D['hairStyle'], string][]
-                    ).map(([id, label]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => setPreset3d({ ...preset3d, hairStyle: id })}
-                        className={`rounded-lg border px-2.5 py-1 text-[11px] ${
-                          preset3d.hairStyle === id
-                            ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
-                            : 'border-slate-800 bg-slate-900 text-slate-400'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-400">
-                    <span>Color de pelo</span>
-                    <input
-                      type="color"
-                      value={preset3d.hairColor}
-                      onChange={(e) => setPreset3d({ ...preset3d, hairColor: e.target.value })}
-                      className="h-5 w-7 cursor-pointer rounded border-0 bg-transparent"
-                    />
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {HAIR_SWATCHES.map((c) => (
-                      <button
-                        key={c}
-                        type="button"
-                        onClick={() => setPreset3d({ ...preset3d, hairColor: c })}
-                        className={`h-5 w-5 rounded-full border-2 ${
-                          preset3d.hairColor === c ? 'border-cyan-400 scale-110' : 'border-slate-700'
-                        }`}
-                        style={{ backgroundColor: c }}
-                        aria-label={`Pelo ${c}`}
+                        aria-label={`Chasis ${c}`}
                       />
                     ))}
                   </div>
@@ -626,87 +679,75 @@ export function AvatarCreatorTab({
 
                 <div>
                   <span className="mb-1.5 block text-[11px] text-slate-400">
-                    Rasgos de cabeza (fantasía / sci-fi)
+                    Color LED (ojos y boca ecualizador)
                   </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(
-                      [
-                        ['none', 'Ninguno'],
-                        ['horns', 'Cuernos'],
-                        ['halo', 'Halo'],
-                        ['crown', 'Corona'],
-                        ['antennae', 'Antenas'],
-                      ] as [NonNullable<AvatarPreset3D['headgear']>, string][]
-                    ).map(([id, label]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => setPreset3d({ ...preset3d, headgear: id })}
-                        className={`rounded-lg border px-2.5 py-1 text-[11px] ${
-                          (preset3d.headgear ?? 'none') === id
-                            ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
-                            : 'border-slate-800 bg-slate-900 text-slate-400'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {subTab === 'estilo' && (
-              <div className="space-y-3">
-                <div>
-                  <span className="mb-1.5 block text-[11px] text-slate-400">Lentes / Visor</span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(
-                      [
-                        ['none', 'Sin lentes'],
-                        ['round', 'Redondos'],
-                        ['square', 'Cuadrados'],
-                        ['cyber', 'Visor Cyber'],
-                      ] as [AvatarPreset3D['glasses'], string][]
-                    ).map(([id, label]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => setPreset3d({ ...preset3d, glasses: id })}
-                        className={`rounded-lg border px-2.5 py-1 text-[11px] ${
-                          preset3d.glasses === id
-                            ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
-                            : 'border-slate-800 bg-slate-900 text-slate-400'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-400">
-                    <span>Color de ropa / cuerpo</span>
-                    <input
-                      type="color"
-                      value={preset3d.shirtColor}
-                      onChange={(e) => setPreset3d({ ...preset3d, shirtColor: e.target.value })}
-                      className="h-5 w-7 cursor-pointer rounded border-0 bg-transparent"
-                    />
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {SHIRT_SWATCHES.map((c) => (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {LED_SWATCHES.map((c) => (
                       <button
                         key={c}
                         type="button"
-                        onClick={() => setPreset3d({ ...preset3d, shirtColor: c })}
-                        className={`h-5 w-5 rounded-full border-2 ${
-                          preset3d.shirtColor === c ? 'border-cyan-400 scale-110' : 'border-slate-700'
+                        onClick={() => {
+                          setAvatarType('3d-custom');
+                          setPreset3d({ ...preset3d, eyeColor: c });
+                        }}
+                        className={`h-6 w-6 rounded-full border-2 ${
+                          preset3d.eyeColor === c ? 'scale-110 border-cyan-400' : 'border-slate-700'
                         }`}
                         style={{ backgroundColor: c }}
-                        aria-label={`Ropa ${c}`}
+                        aria-label={`LED ${c}`}
                       />
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <span className="mb-1.5 block text-[11px] text-slate-400">Color de armadura</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {ARMOR_SWATCHES.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => {
+                          setAvatarType('3d-custom');
+                          setPreset3d({ ...preset3d, shirtColor: c });
+                        }}
+                        className={`h-6 w-6 rounded-full border-2 ${
+                          preset3d.shirtColor === c ? 'scale-110 border-cyan-400' : 'border-slate-700'
+                        }`}
+                        style={{ backgroundColor: c }}
+                        aria-label={`Armadura ${c}`}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <span className="mb-1.5 block text-[11px] text-slate-400">Accesorio superior</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        ['antennae', 'Antenas'],
+                        ['halo', 'Aureola LED'],
+                        ['crown', 'Corona'],
+                        ['horns', 'Cuernos'],
+                        ['none', 'Ninguno'],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => {
+                          setAvatarType('3d-custom');
+                          setPreset3d({ ...preset3d, headgear: id });
+                        }}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] ${
+                          preset3d.headgear === id
+                            ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                            : 'border-slate-800 bg-slate-900 text-slate-300'
+                        }`}
+                      >
+                        {label}
+                      </button>
                     ))}
                   </div>
                 </div>
@@ -714,15 +755,19 @@ export function AvatarCreatorTab({
                 <label className="inline-flex items-center gap-2 text-[11px] text-slate-300">
                   <input
                     type="checkbox"
-                    checked={preset3d.headphones}
-                    onChange={(e) => setPreset3d({ ...preset3d, headphones: e.target.checked })}
+                    checked={Boolean(preset3d.headphones)}
+                    onChange={(e) => {
+                      setAvatarType('3d-custom');
+                      setPreset3d({ ...preset3d, headphones: e.target.checked });
+                    }}
                     className="accent-cyan-400"
                   />
-                  <span>Audífonos puestos</span>
+                  <span>Diadema / Audífonos puestos</span>
                 </label>
               </div>
             )}
 
+            {/* TAB 3: VOZ */}
             {subTab === 'voz' && (
               <div className="space-y-3">
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -731,7 +776,7 @@ export function AvatarCreatorTab({
                     <input
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder="Ej: Kitsu, Nova, Sofía..."
+                      placeholder="Ej: Nova, Atlas, Sofía..."
                       className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-slate-100 outline-none focus:border-cyan-400"
                     />
                   </div>
@@ -796,6 +841,7 @@ export function AvatarCreatorTab({
               </div>
             )}
 
+            {/* TAB 4: COMPORTAMIENTO */}
             {subTab === 'comportamiento' && (
               <div className="space-y-3">
                 <div>
@@ -852,7 +898,7 @@ export function AvatarCreatorTab({
             )}
           </div>
 
-          {/* Save / Activate / Delete Footer */}
+          {/* Footer: Delete + Save + Save & Use Now */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div>
               {editingId && avatars.length > 1 && (
@@ -866,28 +912,28 @@ export function AvatarCreatorTab({
                 </button>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {savedNotice && (
-                <span className="text-xs font-medium text-emerald-300" role="status">
-                  ¡Guardado y activo!
+                <span className="inline-flex items-center gap-1 text-xs text-emerald-300">
+                  <Check className="h-3.5 w-3.5" /> Guardado
                 </span>
-              )}
-              {editingId && editingId !== activeAvatarId && (
-                <button
-                  type="button"
-                  onClick={() => void onActivateAvatar(editingId)}
-                  className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-                >
-                  Activar
-                </button>
               )}
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => void handleSave()}
-                className="rounded-xl bg-cyan-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+                onClick={() => void handleSave(false)}
+                className="rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:border-slate-600 hover:text-white disabled:opacity-50"
               >
-                {saving ? 'Guardando...' : 'Guardar y usar'}
+                {saving ? 'Guardando...' : 'Solo guardar'}
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleSave(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-50"
+              >
+                <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{saving ? 'Sincronizando...' : 'Guardar y usar ahora'}</span>
               </button>
             </div>
           </div>

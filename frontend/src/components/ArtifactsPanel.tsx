@@ -55,6 +55,7 @@ interface ArtifactsPanelProps {
   ) => Promise<void>;
   onActivateAvatar: (id: string) => Promise<void>;
   onDeleteAvatar: (id: string) => Promise<void>;
+  onUseAvatarNow?: () => void;
   hideTabs?: boolean;
 }
 
@@ -91,6 +92,7 @@ export function ArtifactsPanel({
   onSaveAvatar,
   onActivateAvatar,
   onDeleteAvatar,
+  onUseAvatarNow,
   hideTabs = false,
 }: ArtifactsPanelProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -258,6 +260,7 @@ export function ArtifactsPanel({
           onSaveAvatar={onSaveAvatar}
           onActivateAvatar={onActivateAvatar}
           onDeleteAvatar={onDeleteAvatar}
+          onUseNow={onUseAvatarNow}
         />
       ) : activeTab === 'memory' ? (
         <MemoryPanel

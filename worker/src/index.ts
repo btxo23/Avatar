@@ -224,6 +224,58 @@ export default {
       });
     }
 
+    // 3c. Protected CORS-safe proxy for open-source VRM catalog files (allowlisted hosts only)
+    if (url.pathname === '/api/vrm-proxy' && request.method === 'GET') {
+      const denied = await requireSession(request, env, corsHeaders);
+      if (denied) return denied;
+      const rawUrl = url.searchParams.get('url') || '';
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        return Response.json({ detail: 'URL inválida.' }, { status: 400, headers: corsHeaders });
+      }
+      const allowedHosts = new Set([
+        'arweave.net',
+        'ar-io.dev',
+        'raw.githubusercontent.com',
+        'github.com',
+        'objects.githubusercontent.com',
+        'ipfs.io',
+        'gateway.pinata.cloud',
+        'cloudflare-ipfs.com',
+      ]);
+      const host = parsed.hostname.toLowerCase();
+      const hostAllowed =
+        allowedHosts.has(host) ||
+        host.endsWith('.arweave.net') ||
+        host.endsWith('.ar-io.dev');
+      if (parsed.protocol !== 'https:' || !hostAllowed) {
+        return Response.json(
+          { detail: 'Host no permitido para descarga de VRM.' },
+          { status: 403, headers: corsHeaders },
+        );
+      }
+      const upstream = await fetch(parsed.toString(), {
+        headers: { 'User-Agent': 'AvatarPersonal/1.0' },
+        redirect: 'follow',
+      });
+      if (!upstream.ok || !upstream.body) {
+        return Response.json(
+          { detail: `No se pudo descargar el modelo (${upstream.status}).` },
+          { status: 502, headers: corsHeaders },
+        );
+      }
+      return new Response(upstream.body, {
+        status: 200,
+        headers: {
+          ...corsHeaders,
+          'Content-Type': 'model/gltf-binary',
+          'Cache-Control': 'public, max-age=86400',
+        },
+      });
+    }
+
     // 4. Protected structured planner SSE endpoint (gemini-4-neon / gemini-4-carbon + Free fallback)
     if (url.pathname === '/api/plan' && request.method === 'POST') {
       const denied = await requireSession(request, env, corsHeaders);

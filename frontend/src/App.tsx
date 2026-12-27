@@ -150,12 +150,23 @@ export function App() {
   const restPlanAbortRef = useRef<AbortController | null>(null);
   const messagesRef = useRef<TimelineMessage[]>([]);
   const incognitoRef = useRef(incognito);
+  const activeAvatarNameRef = useRef<string>('Asistente');
+  const pendingSwitchAvatarRef = useRef<{ id: string; name: string; requestedAt: number } | null>(
+    null,
+  );
+  const pendingSwitchTimerRef = useRef<number | null>(null);
+  const wasEverReadyRef = useRef(false);
+  const autoReconnectAttemptsRef = useRef(0);
 
   const activeAvatar =
     avatars.find((a) => a.id === activeAvatarId) ??
     avatars.find((a) => a.is_active) ??
     avatars[0] ??
     null;
+
+  useEffect(() => {
+    activeAvatarNameRef.current = activeAvatar?.name || 'Asistente';
+  }, [activeAvatar?.name]);
 
   useEffect(() => {
     if (activeAvatar?.avatar_type === '3d-file') {
@@ -371,9 +382,16 @@ export function App() {
     (role: 'user' | 'model', text: string, finished: boolean) => {
       const clean = text.trim();
       if (!clean) return;
+      const speaker = role === 'user' ? 'Tú' : activeAvatarNameRef.current;
       setMessages((prev) => {
         const last = prev[prev.length - 1];
-        if (last && last.source === 'voice' && last.role === role && !last.id.endsWith(':done')) {
+        if (
+          last &&
+          last.source === 'voice' &&
+          last.role === role &&
+          last.speakerName === speaker &&
+          !last.id.endsWith(':done')
+        ) {
           const updated: TimelineMessage = {
             ...last,
             id: finished ? `${last.id}:done` : last.id,
@@ -388,6 +406,7 @@ export function App() {
             role,
             text: clean,
             source: 'voice',
+            speakerName: speaker,
           },
         ];
       });
@@ -452,9 +471,34 @@ export function App() {
     [],
   );
 
+  const executePendingAvatarSwitch = useCallback(() => {
+    const pending = pendingSwitchAvatarRef.current;
+    if (!pending) return;
+    pendingSwitchAvatarRef.current = null;
+    if (pendingSwitchTimerRef.current !== null) {
+      window.clearTimeout(pendingSwitchTimerRef.current);
+      pendingSwitchTimerRef.current = null;
+    }
+    setActiveAvatarId(pending.id);
+    setAvatars((prev) => prev.map((a) => ({ ...a, is_active: a.id === pending.id })));
+    showMemoryToast(`Ahora hablando con ${pending.name}`);
+    void stopVoiceSession(false).then(() => {
+      window.setTimeout(() => {
+        const btn = document.getElementById('voice-reconnect-trigger');
+        btn?.click();
+      }, 280);
+    });
+  }, [showMemoryToast, stopVoiceSession]);
+
   const startVoiceSession = useCallback(async () => {
     setErrorBanner(null);
     intentionalCloseRef.current = false;
+    wasEverReadyRef.current = false;
+    pendingSwitchAvatarRef.current = null;
+    if (pendingSwitchTimerRef.current !== null) {
+      window.clearTimeout(pendingSwitchTimerRef.current);
+      pendingSwitchTimerRef.current = null;
+    }
     setConnectionStatus('connecting');
     setStatusDetail('Solicitando acceso al micrófono...');
 
@@ -468,7 +512,16 @@ export function App() {
         },
         onOutputLevel: (level) => setOutputAudioLevel(level),
         onMicLevel: (level) => setMicLevel(level),
-        onSpeakingChange: (speaking) => setIsSpeaking(speaking),
+        onSpeakingChange: (speaking) => {
+          setIsSpeaking(speaking);
+          // Polite handoff: once the first avatar finishes speaking, hand off to the next avatar
+          if (!speaking && pendingSwitchAvatarRef.current) {
+            const elapsed = Date.now() - pendingSwitchAvatarRef.current.requestedAt;
+            if (elapsed >= 400) {
+              window.setTimeout(() => executePendingAvatarSwitch(), 220);
+            }
+          }
+        },
       });
       audio.setPlaybackRate(activeAvatar?.voice_pitch ?? 1.0);
       audioRef.current = audio;
@@ -489,7 +542,7 @@ export function App() {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'ping' }));
           }
-        }, 20000);
+        }, 15000);
       };
 
       ws.onmessage = (event) => {
@@ -502,6 +555,9 @@ export function App() {
           const msg = JSON.parse(event.data);
           if (msg.type === 'status') {
             if (msg.status === 'ready') {
+              wasEverReadyRef.current = true;
+              autoReconnectAttemptsRef.current = 0;
+              setErrorBanner(null);
               setConnectionStatus('ready');
               setStatusDetail(
                 incognitoRef.current
@@ -529,18 +585,20 @@ export function App() {
             handlePlanEvent(msg);
           } else if (msg.type === 'switch_avatar' && msg.avatarId) {
             const nextId = String(msg.avatarId);
-            setActiveAvatarId(nextId);
-            setAvatars((prev) => prev.map((a) => ({ ...a, is_active: a.id === nextId })));
-            showMemoryToast(`Cambiando a ${msg.name || 'nuevo avatar'}...`);
-            // Reconnect cleanly after brief beat so the new avatar's voice & persona take over
-            window.setTimeout(() => {
-              void stopVoiceSession(false).then(() => {
-                window.setTimeout(() => {
-                  const btn = document.getElementById('voice-reconnect-trigger');
-                  btn?.click();
-                }, 250);
-              });
-            }, 900);
+            const nextName = String(msg.name || 'nuevo avatar');
+            pendingSwitchAvatarRef.current = {
+              id: nextId,
+              name: nextName,
+              requestedAt: Date.now(),
+            };
+            showMemoryToast(`Al terminar, pasaremos con ${nextName}...`);
+            // Fallback timer in case the first avatar stays silent (3.5s) or talks very long (12s)
+            if (pendingSwitchTimerRef.current !== null) {
+              window.clearTimeout(pendingSwitchTimerRef.current);
+            }
+            pendingSwitchTimerRef.current = window.setTimeout(() => {
+              executePendingAvatarSwitch();
+            }, 4200);
           } else if (msg.type === 'workspace_action') {
             setPendingWorkspaceAction({
               actionId: String(msg.actionId || ''),
@@ -557,16 +615,36 @@ export function App() {
       };
 
       ws.onerror = () => {
-        if (!intentionalCloseRef.current) {
-          setErrorBanner('No se pudo conectar al WebSocket de voz. Intenta nuevamente.');
-        }
+        // Defer error banner to onclose so mid-call drops can silently auto-reconnect first
       };
 
       ws.onclose = (ev) => {
-        if (!intentionalCloseRef.current && (ev.code === 1008 || ev.code === 4401)) {
+        if (intentionalCloseRef.current) {
+          void stopVoiceSession(false);
+          return;
+        }
+        if (ev.code === 1008 || ev.code === 4401) {
           setErrorBanner('Tu sesión expiró. Vuelve a ingresar tu clave.');
           setAuth((prev) => ({ ...prev, authenticated: false }));
+          void stopVoiceSession(false);
+          return;
         }
+
+        // Silent auto-reconnect on unexpected mid-call drops (up to 3 attempts)
+        if (wasEverReadyRef.current && autoReconnectAttemptsRef.current < 3) {
+          autoReconnectAttemptsRef.current += 1;
+          setConnectionStatus('reconnecting');
+          setStatusDetail('Reconectando voz automáticamente...');
+          void stopVoiceSession(false).then(() => {
+            window.setTimeout(() => {
+              const btn = document.getElementById('voice-reconnect-trigger');
+              btn?.click();
+            }, 650);
+          });
+          return;
+        }
+
+        setErrorBanner('Se cortó la conexión de voz. Pulsa "Hablar en vivo" para reconectar.');
         void stopVoiceSession(false);
       };
     } catch (err) {
@@ -582,6 +660,7 @@ export function App() {
   }, [
     activeAvatar,
     appendOrUpdateVoiceTranscript,
+    executePendingAvatarSwitch,
     handlePlanEvent,
     liveVoice,
     selectedModel,
@@ -589,10 +668,19 @@ export function App() {
     stopVoiceSession,
   ]);
 
-  const handleSelectVoice = useCallback((voice: string) => {
-    setLiveVoice(voice);
-    void saveSettings({ live_voice: voice }).catch(() => {});
-  }, []);
+  const handleSelectVoice = useCallback(
+    (voice: string) => {
+      setLiveVoice(voice);
+      if (activeAvatar) {
+        setAvatars((prev) =>
+          prev.map((a) => (a.id === activeAvatar.id ? { ...a, voice_name: voice } : a)),
+        );
+        void updateAvatar(activeAvatar.id, { voice_name: voice }).catch(() => {});
+      }
+      void saveSettings({ live_voice: voice }).catch(() => {});
+    },
+    [activeAvatar],
+  );
 
   const handleToggleVoice = useCallback(() => {
     if (
@@ -725,6 +813,7 @@ export function App() {
         role: 'user',
         text,
         source: 'chat',
+        speakerName: 'Tú',
       };
       const nextMessages = [...messages, userMsg];
       setMessages(nextMessages);
@@ -743,6 +832,7 @@ export function App() {
             role: 'model',
             text: res.reply,
             source: 'chat',
+            speakerName: activeAvatarNameRef.current,
           },
         ]);
       } catch (err) {
@@ -970,7 +1060,7 @@ export function App() {
   ];
 
   return (
-    <div className="flex h-dvh bg-slate-950 text-slate-100">
+    <div className="flex h-dvh overflow-hidden overscroll-none bg-slate-950 text-slate-100">
       {/* Hidden trigger used by voice-driven switch_avatar to reconnect cleanly */}
       <button
         id="voice-reconnect-trigger"
@@ -1266,6 +1356,7 @@ export function App() {
                 onSaveAvatar={handleSaveAvatar}
                 onActivateAvatar={handleActivateAvatar}
                 onDeleteAvatar={handleDeleteAvatar}
+                onUseAvatarNow={() => setActiveMode('talk')}
               />
             </div>
           )}
