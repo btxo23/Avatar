@@ -351,7 +351,7 @@ export function WorkspaceConnectModal({
               <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">
                 En{' '}
                 <a
-                  href="https://console.cloud.google.com/auth/clients?project=horizontal-axis-4drm3&utm_source=antigravity"
+                  href="https://console.cloud.google.com/auth/clients?project=gen-lang-client-0336105432&utm_source=antigravity"
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-0.5 text-cyan-300 underline"
@@ -362,7 +362,7 @@ export function WorkspaceConnectModal({
                 <code className="rounded bg-slate-950 px-1 text-slate-200">{origin}</code> y
                 agrégalo en{' '}
                 <a
-                  href="https://console.cloud.google.com/auth/audience?project=horizontal-axis-4drm3&utm_source=antigravity"
+                  href="https://console.cloud.google.com/auth/audience?project=gen-lang-client-0336105432&utm_source=antigravity"
                   target="_blank"
                   rel="noreferrer"
                   className="text-cyan-300 underline"

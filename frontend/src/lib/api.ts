@@ -57,9 +57,11 @@ function apiUrl(path: string): string {
 export function getLiveWebSocketUrl(
   plannerModel: 'neon' | 'carbon' = 'neon',
   incognito = false,
+  voice = 'Aoede',
 ): string {
   const params = new URLSearchParams({
     planner: plannerModel,
+    voice,
     ...(incognito ? { incognito: '1' } : {}),
   });
   const query = `?${params.toString()}`;
@@ -276,11 +278,12 @@ export async function extractMemories(
 export interface UserSettings {
   avatar_image: string | null;
   google_client_id: string | null;
+  live_voice: string;
 }
 
 export async function fetchSettings(): Promise<UserSettings> {
   const res = await fetch(apiUrl('/api/settings'), { credentials: 'include' });
-  if (!res.ok) return { avatar_image: null, google_client_id: null };
+  if (!res.ok) return { avatar_image: null, google_client_id: null, live_voice: 'Aoede' };
   return res.json();
 }
 

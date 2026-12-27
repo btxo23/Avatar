@@ -78,8 +78,9 @@ export function App() {
   const [micLevel, setMicLevel] = useState(0);
   const [selectedModel, setSelectedModel] = useState<SelectedModel>('flash-lite');
 
-  // Custom Avatar & Google Workspace state
+  // Custom Avatar, Voice & Google Workspace state
   const [customAvatarUrl, setCustomAvatarUrl] = useState<string | null>(null);
+  const [liveVoice, setLiveVoice] = useState<string>('Aoede');
   const [googleClientId, setGoogleClientId] = useState<string | null>(() =>
     resolveGoogleClientId() || null,
   );
@@ -154,6 +155,9 @@ export function App() {
     ]);
     setMemories(mems);
     setCustomAvatarUrl(settings.avatar_image);
+    if (settings.live_voice) {
+      setLiveVoice(settings.live_voice);
+    }
     if (settings.google_client_id) {
       setGoogleClientId(settings.google_client_id);
     }
@@ -379,7 +383,7 @@ export function App() {
 
       setStatusDetail('Conectando con Gemini Live...');
       const plannerChoice = selectedModel === 'carbon' ? 'carbon' : 'neon';
-      const ws = new WebSocket(getLiveWebSocketUrl(plannerChoice, incognitoRef.current));
+      const ws = new WebSocket(getLiveWebSocketUrl(plannerChoice, incognitoRef.current, liveVoice));
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
@@ -465,7 +469,12 @@ export function App() {
       setErrorBanner(message);
       await stopVoiceSession(false);
     }
-  }, [appendOrUpdateVoiceTranscript, handlePlanEvent, selectedModel, stopVoiceSession]);
+  }, [appendOrUpdateVoiceTranscript, handlePlanEvent, liveVoice, selectedModel, stopVoiceSession]);
+
+  const handleSelectVoice = useCallback((voice: string) => {
+    setLiveVoice(voice);
+    void saveSettings({ live_voice: voice }).catch(() => {});
+  }, []);
 
   const handleToggleVoice = useCallback(() => {
     if (
@@ -867,10 +876,12 @@ export function App() {
                 connectionStatus={connectionStatus}
                 muted={muted}
                 selectedModel={selectedModel}
+                liveVoice={liveVoice}
                 statusDetail={statusDetail}
                 onToggleVoice={handleToggleVoice}
                 onToggleMute={handleToggleMute}
                 onSelectModel={handleSelectModel}
+                onSelectVoice={handleSelectVoice}
               />
             </div>
           </div>

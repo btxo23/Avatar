@@ -1,16 +1,29 @@
-import { Mic, MicOff, PhoneOff, Radio, Sparkles } from 'lucide-react';
+import { Mic, MicOff, PhoneOff, Radio, Sparkles, Volume2 } from 'lucide-react';
 
 export type SelectedModel = 'flash-lite' | 'neon' | 'carbon';
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'ready' | 'reconnecting' | 'error';
+
+export const GEMINI_LIVE_VOICES: { id: string; label: string }[] = [
+  { id: 'Aoede', label: 'Aoede — Cálida (F)' },
+  { id: 'Kore', label: 'Kore — Clara y firme (F)' },
+  { id: 'Leda', label: 'Leda — Suave (F)' },
+  { id: 'Zephyr', label: 'Zephyr — Enérgica (F)' },
+  { id: 'Puck', label: 'Puck — Cercano y animado (M)' },
+  { id: 'Charon', label: 'Charon — Sereno (M)' },
+  { id: 'Fenrir', label: 'Fenrir — Expresivo (M)' },
+  { id: 'Orus', label: 'Orus — Directo (M)' },
+];
 
 interface VoiceControlsProps {
   connectionStatus: ConnectionStatus;
   muted: boolean;
   selectedModel: SelectedModel;
+  liveVoice: string;
   statusDetail: string | null;
   onToggleVoice: () => void;
   onToggleMute: () => void;
   onSelectModel: (model: SelectedModel) => void;
+  onSelectVoice: (voice: string) => void;
 }
 
 const MODELS: { id: SelectedModel; label: string; desc: string }[] = [
@@ -23,10 +36,12 @@ export function VoiceControls({
   connectionStatus,
   muted,
   selectedModel,
+  liveVoice,
   statusDetail,
   onToggleVoice,
   onToggleMute,
   onSelectModel,
+  onSelectVoice,
 }: VoiceControlsProps) {
   const isLive =
     connectionStatus === 'ready' ||
@@ -93,6 +108,31 @@ export function VoiceControls({
           {statusDetail}
         </p>
       )}
+
+      {/* Native Gemini Live Voice Selector */}
+      <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2">
+        <label
+          htmlFor="live-voice-select"
+          className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-400"
+        >
+          <Volume2 className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+          <span>Voz Gemini</span>
+        </label>
+        <select
+          id="live-voice-select"
+          value={liveVoice}
+          onChange={(e) => onSelectVoice(e.target.value)}
+          disabled={isLive}
+          title={isLive ? 'Termina la llamada actual para cambiar de voz' : 'Elige la voz nativa de Gemini Live'}
+          className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-cyan-400 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {GEMINI_LIVE_VOICES.map((v) => (
+            <option key={v.id} value={v.id}>
+              {v.label}
+            </option>
+          ))}
+        </select>
+      </div>
 
       {/* Model Selector (Flash-Lite chat + Neon/Carbon planner) */}
       <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-2">

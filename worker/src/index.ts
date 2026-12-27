@@ -149,19 +149,21 @@ export default {
       return Response.json({ deleted }, { status: deleted ? 200 : 404, headers: corsHeaders });
     }
 
-    // 5b. Protected Settings (custom avatar image & public Google OAuth Client ID)
+    // 5b. Protected Settings (custom avatar image, live voice, & public Google OAuth Client ID)
     if (url.pathname === '/api/settings' && request.method === 'GET') {
       const denied = await requireSession(request, env, corsHeaders);
       if (denied) return denied;
       const storage = getStorage(env);
-      const [avatarImage, googleClientId] = await Promise.all([
+      const [avatarImage, googleClientId, liveVoice] = await Promise.all([
         storage.getSetting('avatar_image'),
         storage.getSetting('google_client_id'),
+        storage.getSetting('live_voice'),
       ]);
       return Response.json(
         {
           avatar_image: avatarImage,
           google_client_id: googleClientId,
+          live_voice: liveVoice || env.GEMINI_LIVE_VOICE || 'Aoede',
         },
         { headers: corsHeaders },
       );
@@ -170,11 +172,16 @@ export default {
     if (url.pathname === '/api/settings' && request.method === 'PUT') {
       const denied = await requireSession(request, env, corsHeaders);
       if (denied) return denied;
-      let body: { avatar_image?: string | null; google_client_id?: string | null };
+      let body: {
+        avatar_image?: string | null;
+        google_client_id?: string | null;
+        live_voice?: string | null;
+      };
       try {
         body = (await request.json()) as {
           avatar_image?: string | null;
           google_client_id?: string | null;
+          live_voice?: string | null;
         };
       } catch {
         return Response.json({ detail: 'JSON inválido.' }, { status: 400, headers: corsHeaders });
@@ -202,6 +209,22 @@ export default {
           await storage.deleteSetting('google_client_id');
         } else {
           await storage.setSetting('google_client_id', cid.slice(0, 200));
+        }
+      }
+      if ('live_voice' in body) {
+        const allowedVoices = new Set([
+          'Aoede',
+          'Kore',
+          'Leda',
+          'Zephyr',
+          'Puck',
+          'Charon',
+          'Fenrir',
+          'Orus',
+        ]);
+        const v = String(body.live_voice ?? '').trim();
+        if (allowedVoices.has(v)) {
+          await storage.setSetting('live_voice', v);
         }
       }
       return Response.json({ ok: true }, { headers: corsHeaders });
@@ -311,7 +334,8 @@ export default {
       }
       const plannerParam = url.searchParams.get('planner');
       const incognito = url.searchParams.get('incognito') === '1';
-      return handleLiveWebSocket(env, plannerParam, incognito);
+      const voiceParam = url.searchParams.get('voice');
+      return handleLiveWebSocket(env, plannerParam, incognito, voiceParam);
     }
 
     // 8. Static frontend SPA (Vite build)

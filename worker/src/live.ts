@@ -139,10 +139,22 @@ const LIVE_TOOLS = [
  * Hito 2: adds non-blocking background delegation to gemini-4-neon / gemini-4-carbon
  * with live Markdown streaming, WHEN_IDLE tool responses, and instant cancellation.
  */
+const ALLOWED_LIVE_VOICES = new Set([
+  'Aoede',
+  'Kore',
+  'Leda',
+  'Zephyr',
+  'Puck',
+  'Charon',
+  'Fenrir',
+  'Orus',
+]);
+
 export async function handleLiveWebSocket(
   env: Env,
   initialPlannerChoice?: string | null,
   incognito = false,
+  voiceChoice?: string | null,
 ): Promise<Response> {
   if (!env.GEMINI_API_KEY) {
     return Response.json(
@@ -157,10 +169,15 @@ export async function handleLiveWebSocket(
     timeStyle: 'short',
   });
   let effectiveVoiceInstruction = `${VOICE_SYSTEM_INSTRUCTION}\n\nFecha y hora actual en Chile (America/Santiago): ${chileNow}.`;
-  if (!incognito && env.DB) {
+  let savedVoice: string | null = null;
+  if (env.DB) {
     try {
-      const memories = await getStorage(env).listMemories(35);
-      effectiveVoiceInstruction += formatMemoriesForPrompt(memories);
+      const storage = getStorage(env);
+      if (!incognito) {
+        const memories = await storage.listMemories(35);
+        effectiveVoiceInstruction += formatMemoriesForPrompt(memories);
+      }
+      savedVoice = await storage.getSetting('live_voice');
     } catch {
       // non-fatal
     }
@@ -171,7 +188,8 @@ export async function handleLiveWebSocket(
   serverWs.accept();
 
   const liveModel = env.GEMINI_LIVE_MODEL || 'gemini-live-1';
-  const liveVoice = env.GEMINI_LIVE_VOICE || 'Aoede';
+  const requestedVoice = (voiceChoice || savedVoice || env.GEMINI_LIVE_VOICE || 'Aoede').trim();
+  const liveVoice = ALLOWED_LIVE_VOICES.has(requestedVoice) ? requestedVoice : 'Aoede';
 
   let plannerModel: PlannerModelId = resolvePlannerModel(initialPlannerChoice ?? undefined);
   let upstreamWs: WebSocket | null = null;
