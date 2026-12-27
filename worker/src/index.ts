@@ -126,6 +126,104 @@ export default {
       return handleChatRequest(request, env, corsHeaders);
     }
 
+    // 3b. Protected native Gemini voice preview (audio/wav via gemini-2.5-flash-preview-tts)
+    if (url.pathname === '/api/voice-preview' && request.method === 'GET') {
+      const denied = await requireSession(request, env, corsHeaders);
+      if (denied) return denied;
+      if (!env.GEMINI_API_KEY) {
+        return Response.json(
+          { detail: 'GEMINI_API_KEY no configurada.' },
+          { status: 503, headers: corsHeaders },
+        );
+      }
+      const allowedVoices = new Set([
+        'Aoede',
+        'Kore',
+        'Leda',
+        'Zephyr',
+        'Puck',
+        'Charon',
+        'Fenrir',
+        'Orus',
+      ]);
+      const rawVoice = url.searchParams.get('voice') || 'Aoede';
+      const voice = allowedVoices.has(rawVoice) ? rawVoice : 'Aoede';
+      const ttsUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
+      const ttsRes = await fetch(ttsUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                {
+                  text: `Di exactamente en español natural y cercano: "Hola, soy ${voice}. Así suena mi voz para conversar contigo."`,
+                },
+              ],
+            },
+          ],
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
+            },
+          },
+        }),
+      });
+      if (!ttsRes.ok) {
+        return Response.json(
+          { detail: `No se pudo generar la muestra de voz (${ttsRes.status}).` },
+          { status: 502, headers: corsHeaders },
+        );
+      }
+      const ttsJson = (await ttsRes.json()) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }> };
+        }>;
+      };
+      const inline = ttsJson.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data)?.inlineData;
+      if (!inline?.data) {
+        return Response.json(
+          { detail: 'Gemini no devolvió audio de muestra.' },
+          { status: 502, headers: corsHeaders },
+        );
+      }
+      const bin = atob(inline.data);
+      const pcm = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) pcm[i] = bin.charCodeAt(i);
+
+      // Wrap 24kHz 16-bit mono PCM in a standard 44-byte RIFF WAV header
+      const sampleRate = 24000;
+      const wav = new ArrayBuffer(44 + pcm.byteLength);
+      const view = new DataView(wav);
+      const writeStr = (off: number, s: string) => {
+        for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+      };
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + pcm.byteLength, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true); // PCM
+      view.setUint16(22, 1, true); // mono
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, pcm.byteLength, true);
+      new Uint8Array(wav, 44).set(pcm);
+
+      return new Response(wav, {
+        status: 200,
+        headers: {
+          ...corsHeaders,
+          'Content-Type': 'audio/wav',
+          'Cache-Control': 'private, max-age=86400',
+        },
+      });
+    }
+
     // 4. Protected structured planner SSE endpoint (gemini-4-neon / gemini-4-carbon + Free fallback)
     if (url.pathname === '/api/plan' && request.method === 'POST') {
       const denied = await requireSession(request, env, corsHeaders);
@@ -379,6 +477,90 @@ export default {
         const avatarId = decodeURIComponent(rest.slice(0, -'/activate'.length));
         const ok = await getStorage(env).setActiveAvatar(avatarId);
         return Response.json({ ok }, { status: ok ? 200 : 404, headers: corsHeaders });
+      }
+
+      if (rest.endsWith('/model/chunk') && request.method === 'PUT') {
+        const avatarId = decodeURIComponent(rest.slice(0, -'/model/chunk'.length));
+        let body: { chunk_index?: number; total_chunks?: number; data_b64?: string };
+        try {
+          body = (await request.json()) as {
+            chunk_index?: number;
+            total_chunks?: number;
+            data_b64?: string;
+          };
+        } catch {
+          return Response.json({ detail: 'JSON inválido.' }, { status: 400, headers: corsHeaders });
+        }
+        const idx = Number(body.chunk_index);
+        const total = Number(body.total_chunks);
+        const b64 = String(body.data_b64 ?? '');
+        if (
+          !Number.isInteger(idx) ||
+          !Number.isInteger(total) ||
+          idx < 0 ||
+          total < 1 ||
+          total > 160 ||
+          idx >= total ||
+          !b64 ||
+          b64.length > 750_000
+        ) {
+          return Response.json(
+            { detail: 'Chunk de modelo inválido o demasiado grande.' },
+            { status: 400, headers: corsHeaders },
+          );
+        }
+        await getStorage(env).saveModelChunk(avatarId, idx, total, b64);
+        return Response.json({ ok: true, chunk_index: idx }, { headers: corsHeaders });
+      }
+
+      if (rest.endsWith('/model') && request.method === 'DELETE') {
+        const avatarId = decodeURIComponent(rest.slice(0, -'/model'.length));
+        await getStorage(env).clearModelChunks(avatarId);
+        return Response.json({ ok: true }, { headers: corsHeaders });
+      }
+
+      if (rest.endsWith('/model') && request.method === 'GET') {
+        const avatarId = decodeURIComponent(rest.slice(0, -'/model'.length));
+        const storage = getStorage(env);
+        const total = await storage.getModelTotalChunks(avatarId);
+        if (total <= 0) {
+          return Response.json(
+            { detail: 'No hay modelo 3D sincronizado en la nube para este avatar.' },
+            { status: 404, headers: corsHeaders },
+          );
+        }
+
+        const stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            try {
+              for (let i = 0; i < total; i++) {
+                const b64 = await storage.getModelChunk(avatarId, i);
+                if (!b64) {
+                  controller.error(new Error(`Falta chunk ${i}`));
+                  return;
+                }
+                const bin = atob(b64);
+                const bytes = new Uint8Array(bin.length);
+                for (let j = 0; j < bin.length; j++) {
+                  bytes[j] = bin.charCodeAt(j);
+                }
+                controller.enqueue(bytes);
+              }
+              controller.close();
+            } catch (err) {
+              controller.error(err);
+            }
+          },
+        });
+
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            ...corsHeaders,
+            'Content-Type': 'model/gltf-binary',
+            'Cache-Control': 'private, max-age=3600',
+          },
+        });
       }
 
       const avatarId = decodeURIComponent(rest);

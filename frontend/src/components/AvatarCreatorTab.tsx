@@ -9,9 +9,12 @@ import {
   Image as ImageIcon,
   Volume2,
   VolumeX,
+  Play,
+  Loader2,
 } from 'lucide-react';
 import type { AvatarPreset3D, AvatarRecord, AvatarSpecies, AvatarType } from '../lib/api';
 import { GEMINI_LIVE_VOICES } from './VoiceControls';
+import { playVoicePreview } from '../lib/voicePreview';
 import {
   Avatar3DCanvas,
   DEFAULT_PRESET_3D,
@@ -33,7 +36,7 @@ interface AvatarCreatorTabProps {
   onDeleteAvatar: (id: string) => Promise<void>;
 }
 
-type CreatorCategory = 'raza' | 'rostro' | 'pelo' | 'estilo' | 'voz';
+type CreatorCategory = 'raza' | 'rostro' | 'pelo' | 'estilo' | 'voz' | 'comportamiento';
 
 const SPECIES_LIST: { id: AvatarSpecies; label: string; emoji: string; desc: string }[] = [
   { id: 'human', label: 'Humano', emoji: '🧑', desc: 'Clásico personalizable' },
@@ -117,6 +120,7 @@ export function AvatarCreatorTab({
   const [glbName, setGlbName] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [previewingVoice, setPreviewingVoice] = useState(false);
   const [talkPreviewOn, setTalkPreviewOn] = useState(true);
   const [previewTalk, setPreviewTalk] = useState(0);
 
@@ -393,7 +397,7 @@ export function AvatarCreatorTab({
 
         {/* Right: Game-style Category Sub-Tabs */}
         <div className="flex flex-col gap-3 xl:col-span-7">
-          <div className="grid grid-cols-5 gap-1 rounded-xl border border-slate-800 bg-slate-950/70 p-1 text-[11px]">
+          <div className="grid grid-cols-3 gap-1 rounded-xl border border-slate-800 bg-slate-950/70 p-1 text-[11px] sm:grid-cols-6">
             {(
               [
                 ['raza', 'Raza'],
@@ -401,13 +405,14 @@ export function AvatarCreatorTab({
                 ['pelo', 'Pelo'],
                 ['estilo', 'Estilo'],
                 ['voz', 'Voz'],
+                ['comportamiento', 'Comportamiento'],
               ] as [CreatorCategory, string][]
             ).map(([id, label]) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => setSubTab(id)}
-                className={`rounded-lg py-1.5 font-semibold transition ${
+                className={`rounded-lg px-1 py-1.5 font-semibold transition ${
                   subTab === id
                     ? 'bg-cyan-500/20 text-cyan-200'
                     : 'text-slate-400 hover:text-slate-200'
@@ -732,17 +737,41 @@ export function AvatarCreatorTab({
                   </div>
                   <div>
                     <label className="mb-1 block text-[11px] text-slate-400">Voz nativa Gemini</label>
-                    <select
-                      value={voiceName}
-                      onChange={(e) => setVoiceName(e.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100 outline-none focus:border-cyan-400"
-                    >
-                      {GEMINI_LIVE_VOICES.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.label}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={voiceName}
+                        onChange={(e) => setVoiceName(e.target.value)}
+                        className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100 outline-none focus:border-cyan-400"
+                      >
+                        {GEMINI_LIVE_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={previewingVoice}
+                        onClick={async () => {
+                          setPreviewingVoice(true);
+                          try {
+                            await playVoicePreview(voiceName, voicePitch);
+                          } catch {
+                            // ignore
+                          } finally {
+                            setPreviewingVoice(false);
+                          }
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1.5 text-[11px] font-medium text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
+                      >
+                        {previewingVoice ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                        )}
+                        <span>Escuchar</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -764,7 +793,11 @@ export function AvatarCreatorTab({
                     className="mt-1.5 w-full accent-cyan-400"
                   />
                 </div>
+              </div>
+            )}
 
+            {subTab === 'comportamiento' && (
+              <div className="space-y-3">
                 <div>
                   <div className="mb-1 flex items-center justify-between">
                     <label className="text-[11px] font-medium text-cyan-200">
@@ -773,16 +806,47 @@ export function AvatarCreatorTab({
                     <span className="text-[10px] text-slate-500">{personality.length}/2000</span>
                   </div>
                   <textarea
-                    rows={5}
+                    rows={6}
                     maxLength={2000}
                     value={personality}
                     onChange={(e) => setPersonality(e.target.value)}
-                    placeholder="Define cómo debe comportarse este avatar por voz y chat. Ej: Habla en chileno relajado, actúa como un amigo cercano o coach de estudio, hazme preguntas breves y ayúdame a ordenar mis ideas..."
+                    placeholder="Define exactamente cómo debe comportarse este avatar por voz y chat. Ej: Habla en chileno relajado, actúa como socio técnico de Check Labs, sé directo y ayúdame a pensar..."
                     className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-400"
                   />
                   <p className="mt-1 text-[10px] text-slate-400">
-                    Estas instrucciones se aplican automáticamente tanto al hablar en vivo como al chatear por texto.
+                    Se aplica automáticamente tanto en las llamadas de voz en vivo como en el chat de texto.
                   </p>
+                </div>
+
+                <div>
+                  <span className="mb-1.5 block text-[11px] text-slate-400">
+                    Plantillas rápidas (toca para rellenar)
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      {
+                        label: 'Compañero cercano',
+                        text: 'Eres un compañero cercano y empático. Habla en español de Chile natural, escucha activamente, pregunta cómo me siento y conversa sin apuro.',
+                      },
+                      {
+                        label: 'Socio Check Labs',
+                        text: 'Actúa como mi socio técnico y estratégico en Check Labs. Habla en español de Chile claro y directo, ayúdame a priorizar proyectos, detectar riesgos y destrabar decisiones rápido.',
+                      },
+                      {
+                        label: 'Coach directo',
+                        text: 'Sé un coach directo, práctico y motivador. Dame respuestas breves, acciones concretas y recuérdame enfocarme en lo más importante del día.',
+                      },
+                    ].map((tpl) => (
+                      <button
+                        key={tpl.label}
+                        type="button"
+                        onClick={() => setPersonality(tpl.text)}
+                        className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-300 transition hover:border-cyan-500/50 hover:text-cyan-200"
+                      >
+                        {tpl.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}

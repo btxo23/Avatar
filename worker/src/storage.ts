@@ -39,6 +39,16 @@ export interface StorageAdapter {
   updateAvatar(id: string, patch: Partial<AvatarInput>): Promise<AvatarRecord | null>;
   deleteAvatar(id: string): Promise<boolean>;
   setActiveAvatar(id: string): Promise<boolean>;
+
+  clearModelChunks(avatarId: string): Promise<void>;
+  saveModelChunk(
+    avatarId: string,
+    chunkIndex: number,
+    totalChunks: number,
+    dataB64: string,
+  ): Promise<void>;
+  getModelTotalChunks(avatarId: string): Promise<number>;
+  getModelChunk(avatarId: string, chunkIndex: number): Promise<string | null>;
 }
 
 const VALID_CATEGORIES = new Set<MemoryCategory>([
@@ -357,6 +367,7 @@ class D1StorageAdapter implements StorageAdapter {
   }
 
   async deleteAvatar(id: string): Promise<boolean> {
+    await this.clearModelChunks(id).catch(() => {});
     const res = await this.db.prepare('DELETE FROM avatars WHERE id = ?').bind(id).run();
     return Boolean(res.meta.changes);
   }
@@ -370,6 +381,68 @@ class D1StorageAdapter implements StorageAdapter {
     await this.db.prepare('UPDATE avatars SET is_active = 0').run();
     await this.db.prepare('UPDATE avatars SET is_active = 1 WHERE id = ?').bind(id).run();
     return true;
+  }
+
+  private async ensureModelChunksTable(): Promise<void> {
+    await this.db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS avatar_model_chunks (
+          avatar_id TEXT NOT NULL,
+          chunk_index INTEGER NOT NULL,
+          total_chunks INTEGER NOT NULL,
+          data_b64 TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (avatar_id, chunk_index)
+        )`,
+      )
+      .run();
+  }
+
+  async clearModelChunks(avatarId: string): Promise<void> {
+    await this.ensureModelChunksTable();
+    await this.db
+      .prepare('DELETE FROM avatar_model_chunks WHERE avatar_id = ?')
+      .bind(avatarId)
+      .run();
+  }
+
+  async saveModelChunk(
+    avatarId: string,
+    chunkIndex: number,
+    totalChunks: number,
+    dataB64: string,
+  ): Promise<void> {
+    await this.ensureModelChunksTable();
+    const now = new Date().toISOString();
+    await this.db
+      .prepare(
+        `INSERT OR REPLACE INTO avatar_model_chunks (avatar_id, chunk_index, total_chunks, data_b64, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .bind(avatarId, chunkIndex, totalChunks, dataB64, now)
+      .run();
+  }
+
+  async getModelTotalChunks(avatarId: string): Promise<number> {
+    await this.ensureModelChunksTable();
+    const row = await this.db
+      .prepare(
+        'SELECT total_chunks, COUNT(*) as cnt FROM avatar_model_chunks WHERE avatar_id = ?',
+      )
+      .bind(avatarId)
+      .first<{ total_chunks: number | null; cnt: number }>();
+    if (!row || !row.total_chunks || row.cnt < row.total_chunks) return 0;
+    return row.total_chunks;
+  }
+
+  async getModelChunk(avatarId: string, chunkIndex: number): Promise<string | null> {
+    const row = await this.db
+      .prepare(
+        'SELECT data_b64 FROM avatar_model_chunks WHERE avatar_id = ? AND chunk_index = ?',
+      )
+      .bind(avatarId, chunkIndex)
+      .first<{ data_b64: string }>();
+    return row?.data_b64 ?? null;
   }
 }
 

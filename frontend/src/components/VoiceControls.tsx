@@ -1,4 +1,6 @@
-import { Mic, MicOff, PhoneOff, Radio, Volume2 } from 'lucide-react';
+import { useState } from 'react';
+import { Loader2, Mic, MicOff, PhoneOff, Play, Radio, Volume2 } from 'lucide-react';
+import { playVoicePreview } from '../lib/voicePreview';
 
 export type SelectedModel = 'flash-lite' | 'neon' | 'carbon';
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'ready' | 'reconnecting' | 'error';
@@ -35,10 +37,24 @@ export function VoiceControls({
   onToggleMute,
   onSelectVoice,
 }: VoiceControlsProps) {
+  const [previewing, setPreviewing] = useState(false);
+
   const isLive =
     connectionStatus === 'ready' ||
     connectionStatus === 'connecting' ||
     connectionStatus === 'reconnecting';
+
+  async function handlePreviewVoice() {
+    if (previewing) return;
+    setPreviewing(true);
+    try {
+      await playVoicePreview(liveVoice, 1.0);
+    } catch {
+      // ignore playback error
+    } finally {
+      setPreviewing(false);
+    }
+  }
 
   return (
     <div className="space-y-2.5">
@@ -99,8 +115,8 @@ export function VoiceControls({
         </p>
       )}
 
-      {/* Native Gemini Live Voice Selector */}
-      <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2">
+      {/* Native Gemini Live Voice Selector + Live Preview */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2">
         <label
           htmlFor="live-voice-select"
           className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-400"
@@ -108,20 +124,36 @@ export function VoiceControls({
           <Volume2 className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
           <span>Voz Gemini</span>
         </label>
-        <select
-          id="live-voice-select"
-          value={liveVoice}
-          onChange={(e) => onSelectVoice(e.target.value)}
-          disabled={isLive}
-          title={isLive ? 'Termina la llamada actual para cambiar de voz' : 'Elige la voz nativa de Gemini Live'}
-          className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-cyan-400 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {GEMINI_LIVE_VOICES.map((v) => (
-            <option key={v.id} value={v.id}>
-              {v.label}
-            </option>
-          ))}
-        </select>
+        <div className="flex items-center gap-1.5">
+          <select
+            id="live-voice-select"
+            value={liveVoice}
+            onChange={(e) => onSelectVoice(e.target.value)}
+            disabled={isLive}
+            title={isLive ? 'Termina la llamada actual para cambiar de voz' : 'Elige la voz nativa de Gemini Live'}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-cyan-400 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {GEMINI_LIVE_VOICES.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => void handlePreviewVoice()}
+            disabled={previewing || isLive}
+            title="Escuchar muestra de esta voz"
+            className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 text-[11px] font-medium text-cyan-200 transition hover:bg-cyan-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {previewing ? (
+              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+            ) : (
+              <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+            )}
+            <span>Probar</span>
+          </button>
+        </div>
       </div>
     </div>
   );
