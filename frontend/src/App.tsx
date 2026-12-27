@@ -1,5 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { LogOut, AlertTriangle, Bot, FileText, EyeOff, Eye, Calendar, Users } from 'lucide-react';
+import {
+  LogOut,
+  AlertTriangle,
+  Bot,
+  FileText,
+  EyeOff,
+  Eye,
+  Calendar,
+  Users,
+  Brain,
+  Maximize2,
+  Minimize2,
+  MessageSquare,
+  Mic,
+  MicOff,
+  PhoneOff,
+} from 'lucide-react';
 import {
   AuthStatus,
   AvatarMouthConfig,
@@ -47,15 +63,15 @@ import {
   VoiceControls,
 } from './components/VoiceControls';
 import { ChatPanel, TimelineMessage } from './components/ChatPanel';
-import { ArtifactsPanel, PlanArtifact, RightPanelTab } from './components/ArtifactsPanel';
+import { ArtifactsPanel, PlanArtifact } from './components/ArtifactsPanel';
 import {
   PendingWorkspaceAction,
   WorkspaceConfirmModal,
   WorkspaceConnectModal,
 } from './components/WorkspaceModal';
 
-const TAB_STORAGE_KEY = 'avatar_mobile_tab';
-const RIGHT_TAB_STORAGE_KEY = 'avatar_right_tab';
+type AppMode = 'talk' | 'avatars' | 'plans' | 'memory';
+const APP_MODE_STORAGE_KEY = 'avatar_app_mode';
 const INCOGNITO_STORAGE_KEY = 'avatar_incognito';
 
 function formatShortDate(iso: string): string {
@@ -120,14 +136,13 @@ export function App() {
   const [sendingChat, setSendingChat] = useState(false);
   const [plans, setPlans] = useState<PlanArtifact[]>([]);
   const [activePlanId, setActivePlanId] = useState<string | null>(null);
-  const [rightTab, setRightTab] = useState<RightPanelTab>(() => {
-    const saved = sessionStorage.getItem(RIGHT_TAB_STORAGE_KEY);
-    if (saved === 'memory' || saved === 'avatars') return saved;
-    return 'plans';
+  const [activeMode, setActiveMode] = useState<AppMode>(() => {
+    const saved = sessionStorage.getItem(APP_MODE_STORAGE_KEY);
+    if (saved === 'avatars' || saved === 'plans' || saved === 'memory') return saved;
+    return 'talk';
   });
-  const [mobileTab, setMobileTab] = useState<'assistant' | 'artifacts'>(() =>
-    sessionStorage.getItem(TAB_STORAGE_KEY) === 'artifacts' ? 'artifacts' : 'assistant',
-  );
+  const [immersiveMode, setImmersiveMode] = useState(false);
+  const [showChatInTalk, setShowChatInTalk] = useState(true);
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<LiveAudioManager | null>(null);
@@ -166,19 +181,56 @@ export function App() {
 
   useEffect(() => {
     try {
-      sessionStorage.setItem(TAB_STORAGE_KEY, mobileTab);
+      sessionStorage.setItem(APP_MODE_STORAGE_KEY, activeMode);
     } catch {
       // ignore
     }
-  }, [mobileTab]);
+  }, [activeMode]);
 
   useEffect(() => {
+    if (!immersiveMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setImmersiveMode(false);
+        if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+        }
+      }
+    };
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        // Keep immersive overlay if user only exited browser fullscreen or exit smoothly
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('fullscreenchange', onFsChange);
+    };
+  }, [immersiveMode]);
+
+  const enterImmersive = useCallback(() => {
+    setImmersiveMode(true);
     try {
-      sessionStorage.setItem(RIGHT_TAB_STORAGE_KEY, rightTab);
+      if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+        void document.documentElement.requestFullscreen().catch(() => {});
+      }
+    } catch {
+      // Fullscreen API optional (e.g. iOS Safari)
+    }
+  }, []);
+
+  const exitImmersive = useCallback(() => {
+    setImmersiveMode(false);
+    try {
+      if (document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
     } catch {
       // ignore
     }
-  }, [rightTab]);
+  }, []);
 
   const loadCloudData = useCallback(async () => {
     const [mems, savedPlans, settings, savedAvatars] = await Promise.all([
@@ -366,7 +418,6 @@ export function App() {
         };
         setPlans((prev) => [newPlan, ...prev]);
         setActivePlanId(id);
-        setRightTab('plans');
       } else if (msg.type === 'plan_chunk' && msg.delta) {
         setPlans((prev) =>
           prev.map((p) => (p.id === id ? { ...p, markdown: p.markdown + msg.delta } : p)),
@@ -633,8 +684,7 @@ export function App() {
             source: 'chat',
           },
         ]);
-        setRightTab('plans');
-        setMobileTab('artifacts');
+        setActiveMode('plans');
 
         restPlanAbortRef.current?.abort();
         const controller = new AbortController();
@@ -903,258 +953,564 @@ export function App() {
         : 'idle';
   const avatarAudioLevel = isSpeaking ? outputAudioLevel : isLiveConnected ? micLevel * 0.45 : 0;
 
+  const avatarEmotion = isSpeaking
+    ? 'happy'
+    : isPlanning
+      ? 'focused'
+      : isLiveConnected
+        ? 'curious'
+        : 'neutral';
+
+  const navItems: Array<{
+    id: AppMode;
+    label: string;
+    icon: typeof Bot;
+    badge?: number | 'dot';
+  }> = [
+    { id: 'talk', label: 'Hablar', icon: Bot },
+    { id: 'avatars', label: 'Avatares', icon: Users, badge: avatars.length || undefined },
+    {
+      id: 'plans',
+      label: 'Planes',
+      icon: FileText,
+      badge: isPlanning ? 'dot' : plans.length || undefined,
+    },
+    { id: 'memory', label: 'Memoria', icon: Brain, badge: memories.length || undefined },
+  ];
+
   return (
-    <div className="flex h-dvh flex-col bg-slate-950 text-slate-100">
-      {/* Top Bar */}
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/90 px-4 py-3 backdrop-blur">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/30 bg-cyan-500/10 text-cyan-300">
-            <Bot className="h-4 w-4" aria-hidden="true" />
+    <div className="flex h-dvh bg-slate-950 text-slate-100">
+      {/* Hidden trigger used by voice-driven switch_avatar to reconnect cleanly */}
+      <button
+        id="voice-reconnect-trigger"
+        type="button"
+        onClick={() => void startVoiceSession()}
+        className="hidden"
+        aria-hidden="true"
+      />
+
+      {/* Desktop Navigation Rail (Option A: 4 clean top-level modes, zero nested tabs) */}
+      <aside
+        aria-label="Navegación principal"
+        className="hidden w-20 shrink-0 flex-col items-center justify-between border-r border-slate-800/80 bg-slate-950/95 py-4 lg:flex"
+      >
+        <div className="flex flex-col items-center gap-4">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-500/30 bg-cyan-500/10 text-cyan-300 shadow-sm shadow-cyan-500/10">
+            <Bot className="h-5 w-5" aria-hidden="true" />
           </div>
-          <div>
-            <h1 className="text-sm font-semibold leading-tight text-slate-100">
-              Avatar Personal
-            </h1>
-            <p className="text-[11px] text-slate-400">
-              Compañero · Voz Live · Memoria en la nube
-            </p>
-          </div>
+
+          <nav className="flex flex-col items-center gap-2">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeMode === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveMode(item.id)}
+                  className={`relative flex w-16 flex-col items-center gap-1 rounded-xl px-1 py-2.5 text-[11px] font-medium transition ${
+                    isActive
+                      ? 'bg-cyan-500/15 text-cyan-200 ring-1 ring-cyan-500/40'
+                      : 'text-slate-400 hover:bg-slate-900 hover:text-slate-100'
+                  }`}
+                >
+                  <Icon className="h-5 w-5" aria-hidden="true" />
+                  <span>{item.label}</span>
+                  {item.badge === 'dot' ? (
+                    <span className="absolute top-2 right-2.5 h-2 w-2 animate-pulse rounded-full bg-amber-400" />
+                  ) : typeof item.badge === 'number' && item.badge > 0 ? (
+                    <span className="absolute top-1.5 right-1.5 rounded-full bg-slate-800 px-1.5 text-[9px] font-semibold text-slate-300">
+                      {item.badge}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </nav>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-col items-center gap-2">
           <button
             type="button"
-            onClick={() => setShowWorkspaceConnect(true)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-              workspaceConnected
-                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
-                : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700 hover:text-white'
-            }`}
+            onClick={enterImmersive}
+            title="Modo inmersivo (solo avatar en pantalla completa)"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-300 transition hover:border-cyan-500/50 hover:text-cyan-200"
           >
-            <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">
-              {workspaceConnected ? 'Google conectado' : 'Google'}
-            </span>
+            <Maximize2 className="h-4 w-4" aria-hidden="true" />
           </button>
-
-          <button
-            type="button"
-            role="switch"
-            aria-checked={incognito}
-            onClick={() => setIncognito((prev) => !prev)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-              incognito
-                ? 'border-violet-500/50 bg-violet-500/20 text-violet-200'
-                : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-slate-200'
-            }`}
-          >
-            {incognito ? (
-              <EyeOff className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
-            ) : (
-              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            <span className="hidden sm:inline">{incognito ? 'Incógnito ON' : 'Incógnito'}</span>
-          </button>
-
           <button
             type="button"
             onClick={() => void handleLogout()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-700 hover:text-white"
+            title="Bloquear sesión"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-400 transition hover:border-rose-500/40 hover:text-rose-200"
           >
-            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Bloquear</span>
+            <LogOut className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
-      </header>
+      </aside>
 
-      {/* Error banner */}
-      {errorBanner && (
-        <div
-          role="alert"
-          className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200"
-        >
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
-            <span>{errorBanner}</span>
+      {/* Main Content Shell */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Minimal, Whisper-Quiet Top Bar */}
+        <header className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/70 bg-slate-950/90 px-4 py-2.5 backdrop-blur">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="truncate text-sm font-semibold text-slate-100">
+              {activeAvatar?.name || 'Avatar Personal'}
+            </span>
+            {isLiveConnected && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                En vivo
+              </span>
+            )}
+            {incognito && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-violet-500/40 bg-violet-500/15 px-2 py-0.5 text-[10px] font-semibold text-violet-200">
+                <EyeOff className="h-2.5 w-2.5" aria-hidden="true" />
+                Incógnito
+              </span>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={() => setErrorBanner(null)}
-            className="text-rose-300 underline hover:text-rose-100"
-          >
-            Cerrar
-          </button>
-        </div>
-      )}
 
-      {/* Mobile Tab Switcher */}
-      <div
-        role="tablist"
-        aria-label="Secciones"
-        className="mx-4 mt-3 grid grid-cols-2 gap-1 rounded-xl border border-slate-800 bg-slate-900 p-1 lg:hidden"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mobileTab === 'assistant'}
-          onClick={() => setMobileTab('assistant')}
-          className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
-            mobileTab === 'assistant'
-              ? 'bg-cyan-500/20 text-cyan-200'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Bot className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Asistente</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mobileTab === 'artifacts'}
-          onClick={() => setMobileTab('artifacts')}
-          className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
-            mobileTab === 'artifacts'
-              ? 'bg-cyan-500/20 text-cyan-200'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Planes &amp; Memoria</span>
-        </button>
-      </div>
-
-      {/* Main Responsive Workspace (2 columns on desktop, tabs on mobile) */}
-      <main className="grid min-h-0 flex-1 grid-cols-1 gap-4 p-4 lg:grid-cols-12">
-        {/* Left Column: Avatar + Controls + Chat */}
-        <section
-          aria-label="Avatar y conversación"
-          className={`min-h-0 flex-col gap-4 lg:col-span-5 lg:flex ${
-            mobileTab === 'assistant' ? 'flex' : 'hidden'
-          }`}
-        >
-          <div className="shrink-0 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-            {/* Hidden trigger used by voice-driven switch_avatar to reconnect cleanly */}
+          <div className="flex items-center gap-1.5">
             <button
-              id="voice-reconnect-trigger"
               type="button"
-              onClick={() => void startVoiceSession()}
-              className="hidden"
-              aria-hidden="true"
-            />
+              onClick={enterImmersive}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1.5 text-xs font-medium text-cyan-200 transition hover:bg-cyan-500/20"
+            >
+              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Inmersivo</span>
+            </button>
 
-            {/* Quick Speaker / Avatar Switcher Strip */}
-            <div className="mb-3 flex items-center justify-between gap-1.5 overflow-x-auto pb-1">
-              <div className="flex items-center gap-1.5">
-                {avatars.map((av, idx) => {
-                  const isAct = activeAvatar?.id === av.id;
-                  return (
+            <button
+              type="button"
+              onClick={() => setShowWorkspaceConnect(true)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                workspaceConnected
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                  : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700 hover:text-white'
+              }`}
+            >
+              <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">
+                {workspaceConnected ? 'Google OK' : 'Google'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-xs text-slate-400 transition hover:border-slate-700 hover:text-white lg:hidden"
+              aria-label="Bloquear sesión"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+
+        {/* Error banner */}
+        {errorBanner && (
+          <div
+            role="alert"
+            className="mx-4 mt-3 flex shrink-0 items-center justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200"
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+              <span>{errorBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setErrorBanner(null)}
+              className="text-rose-300 underline hover:text-rose-100"
+            >
+              Cerrar
+            </button>
+          </div>
+        )}
+
+        {/* Active Mode Workspace */}
+        <main className="min-h-0 flex-1 overflow-y-auto p-3 pb-20 lg:overflow-hidden lg:p-4 lg:pb-4">
+          {/* MODE 1: HABLAR (Avatar Protagonist + Optional Collapsible Chat) */}
+          {activeMode === 'talk' && (
+            <div
+              className={`grid h-full min-h-0 grid-cols-1 gap-4 ${
+                showChatInTalk ? 'lg:grid-cols-12' : 'lg:grid-cols-1'
+              }`}
+            >
+              {/* Avatar Protagonist Stage */}
+              <section
+                aria-label="Escenario del Avatar"
+                className={`relative flex min-h-0 flex-col justify-between rounded-2xl border border-slate-800/90 bg-gradient-to-b from-slate-900/90 via-slate-950 to-slate-950 p-4 ${
+                  showChatInTalk ? 'lg:col-span-7' : 'mx-auto w-full max-w-4xl'
+                }`}
+              >
+                {/* Top Strip: Speaker Switcher + Stage Toggles */}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto pb-1">
+                    {avatars.map((av, idx) => {
+                      const isAct = activeAvatar?.id === av.id;
+                      return (
+                        <button
+                          key={av.id}
+                          type="button"
+                          onClick={() => void handleActivateAvatar(av.id)}
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                            isAct
+                              ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-200'
+                              : 'border-slate-800 bg-slate-900/80 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                          }`}
+                        >
+                          <span className="font-mono text-[10px] opacity-70">#{idx + 1}</span>
+                          <span className="max-w-24 truncate">{av.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <button
-                      key={av.id}
                       type="button"
-                      onClick={() => void handleActivateAvatar(av.id)}
-                      className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
-                        isAct
-                          ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-200'
-                          : 'border-slate-800 bg-slate-950/70 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                      onClick={() => setShowChatInTalk((v) => !v)}
+                      title={showChatInTalk ? 'Ocultar chat' : 'Mostrar chat'}
+                      className={`hidden items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition lg:inline-flex ${
+                        showChatInTalk
+                          ? 'border-slate-700 bg-slate-900 text-slate-300 hover:text-white'
+                          : 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200'
                       }`}
                     >
-                      <span className="font-mono text-[10px] opacity-70">#{idx + 1}</span>
-                      <span className="max-w-24 truncate">{av.name}</span>
+                      <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{showChatInTalk ? 'Ocultar chat' : 'Mostrar chat'}</span>
                     </button>
-                  );
-                })}
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setRightTab('avatars');
-                  setMobileTab('artifacts');
-                }}
-                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-0.5 text-[11px] font-medium text-cyan-200 transition hover:bg-cyan-500/20"
-              >
-                <Users className="h-3 w-3" aria-hidden="true" />
-                <span>Creador de Avatares</span>
-              </button>
-            </div>
+                    <button
+                      type="button"
+                      onClick={enterImmersive}
+                      title="Solo Avatar en pantalla completa"
+                      className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-medium text-cyan-200 transition hover:bg-cyan-500/25"
+                    >
+                      <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Solo Avatar</span>
+                    </button>
+                  </div>
+                </div>
 
+                {/* Center Hero Avatar */}
+                <div className="my-auto flex flex-col items-center justify-center py-4">
+                  <AvatarCanvas
+                    size="hero"
+                    interactive3d
+                    state={avatarState}
+                    audioLevel={avatarAudioLevel}
+                    avatarType={
+                      activeAvatar ? activeAvatar.avatar_type : customAvatarUrl ? 'image' : 'svg'
+                    }
+                    customImageUrl={activeAvatar ? activeAvatar.image_data : customAvatarUrl}
+                    mouthConfig={activeAvatar?.mouth_config ?? avatarMouth}
+                    preset3d={activeAvatar?.preset_3d ?? null}
+                    modelBuffer={activeModelBuffer}
+                    onUploadImage={(dataUrl) => void handleUploadAvatar(dataUrl)}
+                    onResetImage={() => void handleResetAvatar()}
+                    onChangeMouthConfig={handleChangeMouthConfig}
+                    emotion={avatarEmotion}
+                  />
+                </div>
+
+                {/* Bottom Voice Controls Dock */}
+                <div className="shrink-0">
+                  <VoiceControls
+                    connectionStatus={connectionStatus}
+                    muted={muted}
+                    selectedModel={selectedModel}
+                    liveVoice={activeAvatar?.voice_name || liveVoice}
+                    statusDetail={statusDetail}
+                    onToggleVoice={handleToggleVoice}
+                    onToggleMute={handleToggleMute}
+                    onSelectModel={handleSelectModel}
+                    onSelectVoice={handleSelectVoice}
+                  />
+                </div>
+              </section>
+
+              {/* Companion Chat Panel */}
+              {showChatInTalk && (
+                <section
+                  aria-label="Chat de texto"
+                  className="flex min-h-[340px] flex-col lg:col-span-5 lg:min-h-0"
+                >
+                  <ChatPanel
+                    messages={messages}
+                    sending={sendingChat}
+                    isLiveConnected={isLiveConnected}
+                    incognito={incognito}
+                    extractingMemories={extractingMemories}
+                    memoryToast={memoryToast}
+                    onSendMessage={(text) => void handleSendMessage(text)}
+                    onSaveLearnings={() => void runMemoryExtraction(false)}
+                  />
+                </section>
+              )}
+            </div>
+          )}
+
+          {/* MODE 2: ESTUDIO DE AVATARES (Full-Screen Game-Style Creator) */}
+          {activeMode === 'avatars' && (
+            <div className="h-full min-h-0">
+              <ArtifactsPanel
+                activeTab="avatars"
+                hideTabs
+                onChangeTab={() => {}}
+                plans={plans}
+                activePlanId={activePlanId}
+                memories={memories}
+                avatars={avatars}
+                activeAvatarId={activeAvatar?.id ?? null}
+                incognito={incognito}
+                liveModel={auth.live_model}
+                chatModel={auth.chat_model}
+                isLiveConnected={isLiveConnected}
+                onSelectPlan={setActivePlanId}
+                onCancelPlan={handleCancelPlan}
+                onDeletePlan={handleDeletePlan}
+                onAddMemory={handleAddMemory}
+                onUpdateMemory={handleUpdateMemory}
+                onDeleteMemory={handleDeleteMemory}
+                onSaveAvatar={handleSaveAvatar}
+                onActivateAvatar={handleActivateAvatar}
+                onDeleteAvatar={handleDeleteAvatar}
+              />
+            </div>
+          )}
+
+          {/* MODE 3: PLANES (Full-Screen Document Space) */}
+          {activeMode === 'plans' && (
+            <div className="h-full min-h-0">
+              <ArtifactsPanel
+                activeTab="plans"
+                hideTabs
+                onChangeTab={() => {}}
+                plans={plans}
+                activePlanId={activePlanId}
+                memories={memories}
+                avatars={avatars}
+                activeAvatarId={activeAvatar?.id ?? null}
+                incognito={incognito}
+                liveModel={auth.live_model}
+                chatModel={auth.chat_model}
+                isLiveConnected={isLiveConnected}
+                onSelectPlan={setActivePlanId}
+                onCancelPlan={handleCancelPlan}
+                onDeletePlan={handleDeletePlan}
+                onAddMemory={handleAddMemory}
+                onUpdateMemory={handleUpdateMemory}
+                onDeleteMemory={handleDeleteMemory}
+                onSaveAvatar={handleSaveAvatar}
+                onActivateAvatar={handleActivateAvatar}
+                onDeleteAvatar={handleDeleteAvatar}
+              />
+            </div>
+          )}
+
+          {/* MODE 4: MEMORIA Y AJUSTES (Privacy, Workspace & Cloud Memories) */}
+          {activeMode === 'memory' && (
+            <div className="flex h-full min-h-0 flex-col gap-4">
+              {/* Compact Settings & Connections Bar */}
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/70 px-4 py-3">
+                <div>
+                  <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-300">
+                    Privacidad y conexiones
+                  </h2>
+                  <p className="text-[11px] text-slate-400">
+                    Controla el modo incógnito y tu integración gratuita con Google Workspace.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={incognito}
+                    onClick={() => setIncognito((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                      incognito
+                        ? 'border-violet-500/50 bg-violet-500/20 text-violet-200'
+                        : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    {incognito ? (
+                      <EyeOff className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>{incognito ? 'Modo Incógnito: ON' : 'Modo Incógnito: OFF'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowWorkspaceConnect(true)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                      workspaceConnected
+                        ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+                        : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {workspaceConnected ? 'Google Workspace conectado' : 'Conectar Google Workspace'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="min-h-0 flex-1">
+                <ArtifactsPanel
+                  activeTab="memory"
+                  hideTabs
+                  onChangeTab={() => {}}
+                  plans={plans}
+                  activePlanId={activePlanId}
+                  memories={memories}
+                  avatars={avatars}
+                  activeAvatarId={activeAvatar?.id ?? null}
+                  incognito={incognito}
+                  liveModel={auth.live_model}
+                  chatModel={auth.chat_model}
+                  isLiveConnected={isLiveConnected}
+                  onSelectPlan={setActivePlanId}
+                  onCancelPlan={handleCancelPlan}
+                  onDeletePlan={handleDeletePlan}
+                  onAddMemory={handleAddMemory}
+                  onUpdateMemory={handleUpdateMemory}
+                  onDeleteMemory={handleDeleteMemory}
+                  onSaveAvatar={handleSaveAvatar}
+                  onActivateAvatar={handleActivateAvatar}
+                  onDeleteAvatar={handleDeleteAvatar}
+                />
+              </div>
+            </div>
+          )}
+        </main>
+
+        {/* Mobile Bottom Navigation Bar */}
+        <nav
+          aria-label="Navegación móvil"
+          className="fixed right-0 bottom-0 left-0 z-30 grid grid-cols-4 border-t border-slate-800/90 bg-slate-950/95 px-2 py-1.5 backdrop-blur lg:hidden"
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeMode === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveMode(item.id)}
+                className={`relative flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-medium transition ${
+                  isActive ? 'text-cyan-300' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Icon className="h-5 w-5" aria-hidden="true" />
+                <span>{item.label}</span>
+                {item.badge === 'dot' && (
+                  <span className="absolute top-1.5 right-6 h-2 w-2 animate-pulse rounded-full bg-amber-400" />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      {/* FULL-SCREEN IMMERSIVE MODE (Solo Avatar en pantalla completa) */}
+      {immersiveMode && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Modo inmersivo solo avatar"
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden bg-slate-950"
+        >
+          {/* Ambient reactive aura backdrop */}
+          <div
+            className="pointer-events-none absolute inset-0 transition-opacity duration-150"
+            style={{
+              background: `radial-gradient(circle at 50% 45%, ${
+                avatarState === 'speaking'
+                  ? 'rgba(56, 189, 248, 0.22)'
+                  : avatarState === 'listening'
+                    ? 'rgba(16, 185, 129, 0.16)'
+                    : 'rgba(99, 102, 241, 0.14)'
+              }, rgba(2, 6, 23, 0.98) 70%)`,
+            }}
+          />
+
+          {/* Full-screen Avatar Canvas */}
+          <div className="relative flex h-full w-full items-center justify-center">
             <AvatarCanvas
+              size="immersive"
+              interactive3d
               state={avatarState}
               audioLevel={avatarAudioLevel}
-              avatarType={activeAvatar ? activeAvatar.avatar_type : customAvatarUrl ? 'image' : 'svg'}
+              avatarType={
+                activeAvatar ? activeAvatar.avatar_type : customAvatarUrl ? 'image' : 'svg'
+              }
               customImageUrl={activeAvatar ? activeAvatar.image_data : customAvatarUrl}
               mouthConfig={activeAvatar?.mouth_config ?? avatarMouth}
               preset3d={activeAvatar?.preset_3d ?? null}
               modelBuffer={activeModelBuffer}
-              onUploadImage={(dataUrl) => void handleUploadAvatar(dataUrl)}
-              onResetImage={() => void handleResetAvatar()}
-              onChangeMouthConfig={handleChangeMouthConfig}
-              emotion={
-                isSpeaking
-                  ? 'happy'
-                  : isPlanning
-                    ? 'focused'
-                    : isLiveConnected
-                      ? 'curious'
-                      : 'neutral'
-              }
+              emotion={avatarEmotion}
             />
-            <div className="mt-4">
-              <VoiceControls
-                connectionStatus={connectionStatus}
-                muted={muted}
-                selectedModel={selectedModel}
-                liveVoice={activeAvatar?.voice_name || liveVoice}
-                statusDetail={statusDetail}
-                onToggleVoice={handleToggleVoice}
-                onToggleMute={handleToggleMute}
-                onSelectModel={handleSelectModel}
-                onSelectVoice={handleSelectVoice}
-              />
-            </div>
           </div>
 
-          <ChatPanel
-            messages={messages}
-            sending={sendingChat}
-            isLiveConnected={isLiveConnected}
-            incognito={incognito}
-            extractingMemories={extractingMemories}
-            memoryToast={memoryToast}
-            onSendMessage={(text) => void handleSendMessage(text)}
-            onSaveLearnings={() => void runMemoryExtraction(false)}
-          />
-        </section>
+          {/* Ultra-discreet Floating Bottom Controls Pill */}
+          <div className="fixed bottom-6 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-slate-700/60 bg-slate-950/70 px-3 py-2 shadow-2xl backdrop-blur-md">
+            <button
+              type="button"
+              onClick={handleToggleVoice}
+              disabled={connectionStatus === 'connecting'}
+              className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold transition ${
+                isLiveConnected
+                  ? 'bg-rose-500/90 text-white hover:bg-rose-500'
+                  : 'bg-cyan-500 text-slate-950 hover:bg-cyan-400'
+              }`}
+            >
+              {isLiveConnected ? (
+                <>
+                  <PhoneOff className="h-4 w-4" aria-hidden="true" />
+                  <span>Colgar</span>
+                </>
+              ) : (
+                <>
+                  <Mic className="h-4 w-4" aria-hidden="true" />
+                  <span>{connectionStatus === 'connecting' ? 'Conectando...' : 'Hablar'}</span>
+                </>
+              )}
+            </button>
 
-        {/* Right Column: Artifacts, Memory & Avatar Creator Tabs */}
-        <div
-          className={`min-h-0 lg:col-span-7 lg:block ${
-            mobileTab === 'artifacts' ? 'block' : 'hidden'
-          }`}
-        >
-          <ArtifactsPanel
-            activeTab={rightTab}
-            onChangeTab={setRightTab}
-            plans={plans}
-            activePlanId={activePlanId}
-            memories={memories}
-            avatars={avatars}
-            activeAvatarId={activeAvatar?.id ?? null}
-            incognito={incognito}
-            liveModel={auth.live_model}
-            chatModel={auth.chat_model}
-            isLiveConnected={isLiveConnected}
-            onSelectPlan={setActivePlanId}
-            onCancelPlan={handleCancelPlan}
-            onDeletePlan={handleDeletePlan}
-            onAddMemory={handleAddMemory}
-            onUpdateMemory={handleUpdateMemory}
-            onDeleteMemory={handleDeleteMemory}
-            onSaveAvatar={handleSaveAvatar}
-            onActivateAvatar={handleActivateAvatar}
-            onDeleteAvatar={handleDeleteAvatar}
-          />
+            {isLiveConnected && (
+              <button
+                type="button"
+                onClick={handleToggleMute}
+                aria-label={muted ? 'Activar micrófono' : 'Silenciar micrófono'}
+                className={`flex h-9 w-9 items-center justify-center rounded-full border transition ${
+                  muted
+                    ? 'border-amber-500/60 bg-amber-500/20 text-amber-200'
+                    : 'border-slate-700 bg-slate-900/80 text-slate-200 hover:border-slate-500'
+                }`}
+              >
+                {muted ? (
+                  <MicOff className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Mic className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={exitImmersive}
+              aria-label="Salir de pantalla completa"
+              className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-900/80 px-3 py-2 text-xs font-medium text-slate-200 transition hover:border-slate-500 hover:text-white"
+            >
+              <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Salir</span>
+            </button>
+          </div>
         </div>
-      </main>
+      )}
 
       {showWorkspaceConnect && (
         <WorkspaceConnectModal

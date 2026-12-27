@@ -1192,6 +1192,7 @@ interface Avatar3DCanvasProps {
   audioLevel: number;
   sizeClass?: string;
   interactive?: boolean;
+  frameless?: boolean;
 }
 
 const MOUTH_MORPH_NAMES = [
@@ -1222,6 +1223,7 @@ export function Avatar3DCanvas({
   audioLevel,
   sizeClass = 'h-44 w-44 sm:h-48 sm:w-48',
   interactive = false,
+  frameless = false,
 }: Avatar3DCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef(audioLevel);
@@ -1244,17 +1246,30 @@ export function Avatar3DCanvas({
     if (!container) return;
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(32, 1, 0.05, 50);
+    const initW = container.clientWidth || 220;
+    const initH = container.clientHeight || 220;
+    const camera = new THREE.PerspectiveCamera(32, initW / initH, 0.05, 50);
     camera.position.set(0, 0.16, 2.75);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(container.clientWidth || 220, container.clientHeight || 220);
+    renderer.setSize(initW, initH);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
+
+    const resizeObserver = new ResizeObserver(() => {
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w > 0 && h > 0) {
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
+    });
+    resizeObserver.observe(container);
 
     // Soft studio PMREM environment for smooth skin/eye/hair shading
     const pmrem = new THREE.PMREMGenerator(renderer);
@@ -1516,6 +1531,7 @@ export function Avatar3DCanvas({
 
     return () => {
       cancelAnimationFrame(rafId);
+      resizeObserver.disconnect();
       envRT.dispose();
       pmrem.dispose();
       renderer.dispose();
@@ -1548,7 +1564,7 @@ export function Avatar3DCanvas({
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      className={`${sizeClass} overflow-hidden rounded-full ${
+      className={`${sizeClass} overflow-hidden ${frameless ? '' : 'rounded-full'} ${
         interactive ? 'cursor-grab touch-none active:cursor-grabbing' : ''
       }`}
     />

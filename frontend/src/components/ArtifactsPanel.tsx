@@ -55,6 +55,7 @@ interface ArtifactsPanelProps {
   ) => Promise<void>;
   onActivateAvatar: (id: string) => Promise<void>;
   onDeleteAvatar: (id: string) => Promise<void>;
+  hideTabs?: boolean;
 }
 
 function slugifyFilename(title: string): string {
@@ -90,6 +91,7 @@ export function ArtifactsPanel({
   onSaveAvatar,
   onActivateAvatar,
   onDeleteAvatar,
+  hideTabs = false,
 }: ArtifactsPanelProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -123,54 +125,77 @@ export function ArtifactsPanel({
       aria-label="Panel de Artefactos, Memoria y Creador de Avatares"
       className="flex h-full flex-col rounded-2xl border border-slate-800 bg-slate-900/70"
     >
-      {/* Top Tabs + Actions */}
+      {/* Top Tabs or Clean Mode Header + Actions */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-2.5">
-        <div role="tablist" aria-label="Vistas del panel derecho" className="flex items-center gap-1">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'plans'}
-            onClick={() => onChangeTab('plans')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeTab === 'plans'
-                ? 'bg-cyan-500/20 text-cyan-200'
-                : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
-            }`}
-          >
-            <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Planes{plans.length > 0 ? ` (${plans.length})` : ''}</span>
-          </button>
+        {hideTabs ? (
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+            {activeTab === 'plans' && (
+              <>
+                <FileText className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+                <span>Planes estructurados{plans.length > 0 ? ` (${plans.length})` : ''}</span>
+              </>
+            )}
+            {activeTab === 'memory' && (
+              <>
+                <Brain className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+                <span>Memoria persistente{memories.length > 0 ? ` (${memories.length})` : ''}</span>
+              </>
+            )}
+            {activeTab === 'avatars' && (
+              <>
+                <Users className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+                <span>Estudio de Avatares{avatars.length > 0 ? ` (${avatars.length})` : ''}</span>
+              </>
+            )}
+          </div>
+        ) : (
+          <div role="tablist" aria-label="Vistas del panel derecho" className="flex items-center gap-1">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'plans'}
+              onClick={() => onChangeTab('plans')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                activeTab === 'plans'
+                  ? 'bg-cyan-500/20 text-cyan-200'
+                  : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
+              }`}
+            >
+              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Planes{plans.length > 0 ? ` (${plans.length})` : ''}</span>
+            </button>
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'memory'}
-            onClick={() => onChangeTab('memory')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeTab === 'memory'
-                ? 'bg-cyan-500/20 text-cyan-200'
-                : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
-            }`}
-          >
-            <Brain className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Memoria{memories.length > 0 ? ` (${memories.length})` : ''}</span>
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'memory'}
+              onClick={() => onChangeTab('memory')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                activeTab === 'memory'
+                  ? 'bg-cyan-500/20 text-cyan-200'
+                  : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
+              }`}
+            >
+              <Brain className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Memoria{memories.length > 0 ? ` (${memories.length})` : ''}</span>
+            </button>
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'avatars'}
-            onClick={() => onChangeTab('avatars')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeTab === 'avatars'
-                ? 'bg-cyan-500/20 text-cyan-200'
-                : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
-            }`}
-          >
-            <Users className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Avatares{avatars.length > 0 ? ` (${avatars.length})` : ''}</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'avatars'}
+              onClick={() => onChangeTab('avatars')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                activeTab === 'avatars'
+                  ? 'bg-cyan-500/20 text-cyan-200'
+                  : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Avatares{avatars.length > 0 ? ` (${avatars.length})` : ''}</span>
+            </button>
+          </div>
+        )}
 
         {activeTab === 'plans' && activePlan && (
           <div className="flex items-center gap-1.5">

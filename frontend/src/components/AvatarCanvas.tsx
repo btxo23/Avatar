@@ -25,6 +25,8 @@ export interface AvatarCanvasProps {
   onUploadImage?: (compressedDataUrl: string) => void;
   onResetImage?: () => void;
   onChangeMouthConfig?: (config: AvatarMouthConfig) => void;
+  size?: 'default' | 'hero' | 'immersive';
+  interactive3d?: boolean;
   className?: string;
 }
 
@@ -235,10 +237,13 @@ export function AvatarCanvas({
   onUploadImage,
   onResetImage,
   onChangeMouthConfig,
+  size = 'default',
+  interactive3d = false,
   className = '',
 }: AvatarCanvasProps) {
   const is3D = avatarType === '3d-custom' || avatarType === '3d-file';
   const showPhoto = !is3D && Boolean(customImageUrl);
+  const isImmersive = size === 'immersive';
   const [blinking, setBlinking] = useState(false);
   const [calibrating, setCalibrating] = useState(false);
   const [previewPhase, setPreviewPhase] = useState(0);
@@ -359,18 +364,44 @@ export function AvatarCanvas({
   const mouthOpen = state === 'speaking' ? Math.max(3, clampedLevel * 24) : 0;
   const mouthWidth = state === 'speaking' ? 22 + clampedLevel * 10 : 24;
 
+  const dimClass =
+    size === 'immersive'
+      ? is3D
+        ? 'h-full w-full'
+        : 'h-[62vmin] w-[62vmin] max-h-[540px] max-w-[540px]'
+      : size === 'hero'
+        ? 'h-56 w-56 sm:h-64 sm:w-64 lg:h-72 lg:w-72'
+        : 'h-44 w-44 sm:h-48 sm:w-48';
+
+  if (isImmersive && is3D) {
+    return (
+      <div className={`relative h-full w-full select-none ${className}`}>
+        <Avatar3DCanvas
+          mode={avatarType === '3d-file' ? '3d-file' : '3d-custom'}
+          preset3d={preset3d ?? DEFAULT_PRESET_3D}
+          modelBuffer={modelBuffer}
+          state={state}
+          audioLevel={clampedLevel}
+          sizeClass="h-full w-full"
+          interactive={interactive3d}
+          frameless
+        />
+      </div>
+    );
+  }
+
   return (
     <div className={`relative flex flex-col items-center justify-center select-none ${className}`}>
       <div
         className="relative flex items-center justify-center rounded-full transition-transform duration-75"
         style={{
-          boxShadow: `0 0 ${26 + clampedLevel * 40}px ${palette.glow}`,
+          boxShadow: `0 0 ${(isImmersive ? 48 : 26) + clampedLevel * (isImmersive ? 70 : 40)}px ${palette.glow}`,
           transform: customImageUrl && !calibrating ? `scale(${1 + clampedLevel * 0.03})` : undefined,
         }}
       >
         {is3D ? (
           <div
-            className="relative h-44 w-44 overflow-hidden rounded-full border-[3px] bg-slate-950 sm:h-48 sm:w-48"
+            className={`relative ${dimClass} overflow-hidden rounded-full border-[3px] bg-slate-950`}
             style={{ borderColor: palette.ring }}
           >
             <Avatar3DCanvas
@@ -379,11 +410,13 @@ export function AvatarCanvas({
               modelBuffer={modelBuffer}
               state={state}
               audioLevel={clampedLevel}
+              sizeClass="h-full w-full"
+              interactive={interactive3d}
             />
           </div>
         ) : showPhoto ? (
           <div
-            className="relative h-44 w-44 overflow-hidden rounded-full border-[3px] bg-slate-900 sm:h-48 sm:w-48"
+            className={`relative ${dimClass} overflow-hidden rounded-full border-[3px] bg-slate-900`}
             style={{ borderColor: palette.ring }}
           >
             <canvas
@@ -410,7 +443,7 @@ export function AvatarCanvas({
         ) : (
           <svg
             viewBox="0 0 220 220"
-            className="h-44 w-44 sm:h-48 sm:w-48"
+            className={dimClass}
             role="img"
             aria-label={`Avatar asistente en estado ${palette.label}`}
           >
@@ -528,6 +561,8 @@ export function AvatarCanvas({
       </div>
 
       {/* Status pill + Avatar image upload / mouth calibration controls */}
+      {/* Status Pill + Quick Photo Actions (hidden in immersive mode) */}
+      {!isImmersive && (
       <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
         <span
           className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium tracking-wide ${palette.badge}`}
@@ -596,9 +631,10 @@ export function AvatarCanvas({
           </button>
         )}
       </div>
+      )}
 
       {/* Inline Mouth Calibration Controls */}
-      {showPhoto && calibrating && onChangeMouthConfig && (
+      {!isImmersive && showPhoto && calibrating && onChangeMouthConfig && (
         <div className="mt-3 w-full max-w-xs space-y-2 rounded-xl border border-cyan-500/30 bg-slate-950/80 p-3 text-xs">
           <p className="text-[11px] text-cyan-200">
             Toca o arrastra sobre la foto para ubicar la boca.
