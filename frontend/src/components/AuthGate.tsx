@@ -39,7 +39,11 @@ export function AuthGate({
     }
     setGoogleLoading(true);
     try {
-      const token = await getAccessToken({ interactive: true, clientId: googleClientId });
+      const token = await getAccessToken({
+        interactive: true,
+        clientId: googleClientId,
+        scopeOverride: 'openid email profile',
+      });
       await loginWithGoogleToken(token, 3500);
       onAuthenticated();
     } catch (err) {

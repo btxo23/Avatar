@@ -941,7 +941,7 @@ export function App() {
 
   const handleAuthorizeWorkspace = useCallback(async () => {
     if (auth.google_oauth_enabled) {
-      window.location.href = `${getApiBaseUrl()}/api/auth/google/start`;
+      window.location.href = `${getApiBaseUrl()}/api/auth/google/start?workspace=1`;
       return;
     }
     const token = await getAccessToken({ interactive: true, clientId: googleClientId });

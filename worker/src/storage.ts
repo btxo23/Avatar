@@ -71,6 +71,12 @@ export interface StorageAdapter {
     },
   ): Promise<void>;
   clearUserGoogleTokens(id: string): Promise<void>;
+
+  checkAndIncrementUsage(
+    metric: 'chat' | 'voice',
+    dailyLimit: number,
+  ): Promise<{ allowed: boolean; count: number; limit: number }>;
+  getDailyUsage(): Promise<{ chat: number; voice: number; date: string }>;
 }
 
 const VALID_CATEGORIES = new Set<MemoryCategory>([
@@ -687,6 +693,70 @@ class D1StorageAdapter implements StorageAdapter {
       )
       .bind(now, id)
       .run();
+  }
+
+  private async ensureUsageTable(): Promise<void> {
+    await this.db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS usage_daily (
+          user_id TEXT NOT NULL,
+          day TEXT NOT NULL,
+          metric TEXT NOT NULL,
+          count INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (user_id, day, metric)
+        )`,
+      )
+      .run();
+  }
+
+  private todayKey(): string {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  async getDailyUsage(): Promise<{ chat: number; voice: number; date: string }> {
+    await this.ensureUsageTable();
+    const day = this.todayKey();
+    const { results } = await this.db
+      .prepare('SELECT metric, count FROM usage_daily WHERE user_id = ? AND day = ?')
+      .bind(this.userId, day)
+      .all<{ metric: string; count: number }>();
+    let chat = 0;
+    let voice = 0;
+    for (const r of results ?? []) {
+      if (r.metric === 'chat') chat = r.count;
+      if (r.metric === 'voice') voice = r.count;
+    }
+    return { chat, voice, date: day };
+  }
+
+  async checkAndIncrementUsage(
+    metric: 'chat' | 'voice',
+    dailyLimit: number,
+  ): Promise<{ allowed: boolean; count: number; limit: number }> {
+    // Owner is never rate-limited
+    if (this.userId === 'owner') {
+      return { allowed: true, count: 0, limit: -1 };
+    }
+    await this.ensureUsageTable();
+    const day = this.todayKey();
+    const row = await this.db
+      .prepare('SELECT count FROM usage_daily WHERE user_id = ? AND day = ? AND metric = ?')
+      .bind(this.userId, day, metric)
+      .first<{ count: number }>();
+    const current = row?.count ?? 0;
+    if (current >= dailyLimit) {
+      return { allowed: false, count: current, limit: dailyLimit };
+    }
+    const next = current + 1;
+    await this.db
+      .prepare(
+        `INSERT INTO usage_daily (user_id, day, metric, count)
+         VALUES (?, ?, ?, 1)
+         ON CONFLICT(user_id, day, metric) DO UPDATE SET count = count + 1`,
+      )
+      .bind(this.userId, day, metric)
+      .run();
+    return { allowed: true, count: next, limit: dailyLimit };
   }
 }
 

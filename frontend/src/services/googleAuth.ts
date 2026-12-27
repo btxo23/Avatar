@@ -48,6 +48,7 @@ let tokenClient: { requestAccessToken: (cfg?: { prompt?: string }) => void } | n
 let inFlightRequest: Promise<string> | null = null;
 let authInitialized = false;
 let activeClientId = '';
+let activeScope = '';
 
 // In-memory only: NEVER localStorage, sessionStorage, or IndexedDB.
 let cachedAccessToken: string | null = null;
@@ -66,15 +67,21 @@ export function setAccessToken(token: string, expiresInSeconds = DEFAULT_EXPIRY_
   tokenExpiryTime = Date.now() + (expiresInSeconds - EXPIRY_BUFFER_S) * 1000;
 }
 
-export function initGoogleAuth(clientId = resolveGoogleClientId()): boolean {
+export function initGoogleAuth(
+  clientId = resolveGoogleClientId(),
+  scopeOverride?: string,
+): boolean {
   if (typeof window === 'undefined' || !window.google?.accounts?.oauth2) return false;
   const cleanId = clientId.trim();
   if (!cleanId) return false;
-  if (authInitialized && activeClientId === cleanId && tokenClient) return true;
+  const targetScope = (scopeOverride || SCOPES.join(' ')).trim();
+  if (authInitialized && activeClientId === cleanId && activeScope === targetScope && tokenClient) {
+    return true;
+  }
 
   tokenClient = window.google.accounts.oauth2.initTokenClient({
     client_id: cleanId,
-    scope: SCOPES.join(' '),
+    scope: targetScope,
     callback: (res) => {
       const [resolve, reject] = [pendingResolve, pendingReject];
       pendingResolve = pendingReject = null;
@@ -91,6 +98,7 @@ export function initGoogleAuth(clientId = resolveGoogleClientId()): boolean {
     },
   });
   activeClientId = cleanId;
+  activeScope = targetScope;
   authInitialized = true;
   return true;
 }
@@ -115,11 +123,19 @@ export function revokeAccessToken(): void {
 }
 
 export async function getAccessToken(
-  options: { interactive?: boolean; prompt?: string; clientId?: string | null } = {
+  options: {
+    interactive?: boolean;
+    prompt?: string;
+    clientId?: string | null;
+    scopeOverride?: string;
+  } = {
     interactive: true,
   },
 ): Promise<string> {
-  if (hasValidAccessToken() && cachedAccessToken) return cachedAccessToken;
+  const targetScope = (options.scopeOverride || SCOPES.join(' ')).trim();
+  if (!options.scopeOverride && hasValidAccessToken() && cachedAccessToken) {
+    return cachedAccessToken;
+  }
   if (!options.interactive) throw new Error('Not authenticated');
 
   const cid = resolveGoogleClientId(options.clientId);
@@ -127,8 +143,8 @@ export async function getAccessToken(
     throw new Error('Configura primero tu Google OAuth Client ID en la conexión de Google Workspace.');
   }
 
-  if (!authInitialized || activeClientId !== cid) {
-    initGoogleAuth(cid);
+  if (!authInitialized || activeClientId !== cid || activeScope !== targetScope) {
+    initGoogleAuth(cid, options.scopeOverride);
   }
   if (!tokenClient) {
     throw new Error('El script de Google Identity Services aún no terminó de cargar. Reintenta.');

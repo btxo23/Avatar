@@ -13,7 +13,9 @@ import { handlePlanSseRequest } from './planner';
 import { getStorage, normalizeCategory } from './storage';
 import type { Env, SessionUser } from './types';
 
-const GOOGLE_OAUTH_SCOPES = [
+const GOOGLE_LOGIN_SCOPES = 'openid email profile';
+
+const GOOGLE_WORKSPACE_SCOPES = [
   'openid',
   'email',
   'profile',
@@ -22,6 +24,14 @@ const GOOGLE_OAUTH_SCOPES = [
   'https://www.googleapis.com/auth/gmail.send',
   'https://www.googleapis.com/auth/tasks',
 ].join(' ');
+
+const GUEST_LIMITS = {
+  chatPerDay: 30,
+  voicePerDay: 5,
+  maxAvatars: 3,
+  maxMemories: 20,
+  maxModelChunks: 42, // ~16 MB max VRM/GLB for non-owner users
+};
 
 function getCorsHeaders(request: Request, env: Env): Record<string, string> {
   const origin = request.headers.get('origin');
@@ -128,6 +138,7 @@ export default {
         {
           authenticated: Boolean(sessionUser),
           configured: Boolean(env.APP_ACCESS_KEY || googleClientId),
+          is_owner: sessionUser?.uid === 'owner',
           google_client_id: googleClientId,
           google_oauth_enabled: googleOauthEnabled,
           workspace_connected: workspaceConnected,
@@ -170,21 +181,29 @@ export default {
       );
     }
 
-    // 2b. Full OAuth 2.0 Authorization Code flow (login + permanent offline refresh_token for Workspace)
+    // 2b. Full OAuth 2.0 Authorization Code flow (Incremental: login only by default, ?workspace=1 adds Workspace)
     if (url.pathname === '/api/auth/google/start' && request.method === 'GET') {
       const clientId = await resolveGoogleClientId(env);
       if (!clientId || !env.GOOGLE_CLIENT_SECRET) {
         return Response.redirect(`${url.origin}/?auth_error=google_secret_missing`, 302);
       }
+      const wantsWorkspace = url.searchParams.get('workspace') === '1';
       const redirectUri = `${url.origin}/api/auth/google/callback`;
       const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
       authUrl.searchParams.set('client_id', clientId);
       authUrl.searchParams.set('redirect_uri', redirectUri);
       authUrl.searchParams.set('response_type', 'code');
-      authUrl.searchParams.set('scope', GOOGLE_OAUTH_SCOPES);
-      authUrl.searchParams.set('access_type', 'offline');
+      authUrl.searchParams.set(
+        'scope',
+        wantsWorkspace ? GOOGLE_WORKSPACE_SCOPES : GOOGLE_LOGIN_SCOPES,
+      );
       authUrl.searchParams.set('include_granted_scopes', 'true');
-      authUrl.searchParams.set('prompt', 'consent select_account');
+      if (wantsWorkspace) {
+        authUrl.searchParams.set('access_type', 'offline');
+        authUrl.searchParams.set('prompt', 'consent select_account');
+      } else {
+        authUrl.searchParams.set('prompt', 'select_account');
+      }
       return Response.redirect(authUrl.toString(), 302);
     }
 
@@ -435,6 +454,20 @@ export default {
       const sessionUser = await authenticateRequest(request, env);
       if (!sessionUser) {
         return Response.json({ detail: 'No autenticado.' }, { status: 401, headers: corsHeaders });
+      }
+      if (env.DB) {
+        const quota = await getStorage(env, sessionUser.uid).checkAndIncrementUsage(
+          'chat',
+          GUEST_LIMITS.chatPerDay,
+        );
+        if (!quota.allowed) {
+          return Response.json(
+            {
+              detail: `Alcanzaste tu límite diario de ${quota.limit} mensajes de chat. Vuelve mañana.`,
+            },
+            { status: 429, headers: corsHeaders },
+          );
+        }
       }
       return handleChatRequest(request, env, corsHeaders, sessionUser.uid);
     }
@@ -746,6 +779,17 @@ export default {
           { status: 400, headers: corsHeaders },
         );
       }
+      if (uid !== 'owner') {
+        const existingMems = await getStorage(env, uid).listMemories(GUEST_LIMITS.maxMemories + 1);
+        if (existingMems.length >= GUEST_LIMITS.maxMemories) {
+          return Response.json(
+            {
+              detail: `Límite de ${GUEST_LIMITS.maxMemories} recuerdos alcanzado. Elimina alguno para agregar nuevos.`,
+            },
+            { status: 429, headers: corsHeaders },
+          );
+        }
+      }
       const created = await getStorage(env, uid).createMemory(normalizeCategory(body.category), content);
       return Response.json({ memory: created }, { status: 201, headers: corsHeaders });
     }
@@ -832,6 +876,17 @@ export default {
       } catch {
         return Response.json({ detail: 'JSON inválido.' }, { status: 400, headers: corsHeaders });
       }
+      if (uid !== 'owner') {
+        const existingAvs = await getStorage(env, uid).listAvatars();
+        if (existingAvs.length >= GUEST_LIMITS.maxAvatars) {
+          return Response.json(
+            {
+              detail: `Puedes guardar hasta ${GUEST_LIMITS.maxAvatars} avatares en tu cuenta. Edita o elimina uno existente.`,
+            },
+            { status: 429, headers: corsHeaders },
+          );
+        }
+      }
       const created = await getStorage(env, uid).createAvatar(body as unknown as Parameters<ReturnType<typeof getStorage>['createAvatar']>[0]);
       return Response.json({ avatar: created }, { status: 201, headers: corsHeaders });
     }
@@ -862,12 +917,13 @@ export default {
         const idx = Number(body.chunk_index);
         const total = Number(body.total_chunks);
         const b64 = String(body.data_b64 ?? '');
+        const maxChunks = uid === 'owner' ? 160 : GUEST_LIMITS.maxModelChunks;
         if (
           !Number.isInteger(idx) ||
           !Number.isInteger(total) ||
           idx < 0 ||
           total < 1 ||
-          total > 160 ||
+          total > maxChunks ||
           idx >= total ||
           !b64 ||
           b64.length > 750_000
@@ -959,6 +1015,18 @@ export default {
       }
       if (!currentUser) {
         return new Response('Unauthorized', { status: 401 });
+      }
+      if (env.DB) {
+        const voiceQuota = await getStorage(env, currentUser.uid).checkAndIncrementUsage(
+          'voice',
+          GUEST_LIMITS.voicePerDay,
+        );
+        if (!voiceQuota.allowed) {
+          return new Response(
+            `Límite diario de ${voiceQuota.limit} sesiones de voz alcanzado. Vuelve mañana.`,
+            { status: 429 },
+          );
+        }
       }
       const plannerParam = url.searchParams.get('planner');
       const incognito = url.searchParams.get('incognito') === '1';
