@@ -1,4 +1,4 @@
-import { Mic, MicOff, PhoneOff, Radio, Sparkles, Volume2 } from 'lucide-react';
+import { Mic, MicOff, PhoneOff, Radio, Volume2 } from 'lucide-react';
 
 export type SelectedModel = 'flash-lite' | 'neon' | 'carbon';
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'ready' | 'reconnecting' | 'error';
@@ -17,30 +17,22 @@ export const GEMINI_LIVE_VOICES: { id: string; label: string }[] = [
 interface VoiceControlsProps {
   connectionStatus: ConnectionStatus;
   muted: boolean;
-  selectedModel: SelectedModel;
+  selectedModel?: SelectedModel;
   liveVoice: string;
   statusDetail: string | null;
   onToggleVoice: () => void;
   onToggleMute: () => void;
-  onSelectModel: (model: SelectedModel) => void;
+  onSelectModel?: (model: SelectedModel) => void;
   onSelectVoice: (voice: string) => void;
 }
-
-const MODELS: { id: SelectedModel; label: string; desc: string }[] = [
-  { id: 'flash-lite', label: 'Flash-Lite', desc: 'Chat rápido' },
-  { id: 'neon', label: 'Neon', desc: 'Plan estándar' },
-  { id: 'carbon', label: 'Carbon', desc: 'Plan profundo' },
-];
 
 export function VoiceControls({
   connectionStatus,
   muted,
-  selectedModel,
   liveVoice,
   statusDetail,
   onToggleVoice,
   onToggleMute,
-  onSelectModel,
   onSelectVoice,
 }: VoiceControlsProps) {
   const isLive =
@@ -48,10 +40,8 @@ export function VoiceControls({
     connectionStatus === 'connecting' ||
     connectionStatus === 'reconnecting';
 
-  const activePlannerLabel = selectedModel === 'carbon' ? 'gemini-4-carbon' : 'gemini-4-neon';
-
   return (
-    <div className="space-y-3">
+    <div className="space-y-2.5">
       {/* Primary Voice Controls */}
       <div className="flex items-center justify-center gap-2.5">
         <button
@@ -132,45 +122,6 @@ export function VoiceControls({
             </option>
           ))}
         </select>
-      </div>
-
-      {/* Model Selector (Flash-Lite chat + Neon/Carbon planner) */}
-      <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-2">
-        <div className="mb-1.5 flex items-center justify-between px-1 text-[11px] font-medium text-slate-400">
-          <span className="inline-flex items-center gap-1">
-            <Sparkles className="h-3 w-3 text-cyan-400" aria-hidden="true" />
-            Selector de modelo
-          </span>
-          <span className="font-mono text-[10px] text-slate-500">
-            Plan: {activePlannerLabel}
-          </span>
-        </div>
-        <div
-          className="grid grid-cols-3 gap-1.5"
-          role="radiogroup"
-          aria-label="Modelo de texto y planificación"
-        >
-          {MODELS.map((m) => {
-            const active = selectedModel === m.id;
-            return (
-              <button
-                key={m.id}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                onClick={() => onSelectModel(m.id)}
-                className={`rounded-lg border px-2 py-1.5 text-left transition ${
-                  active
-                    ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
-                    : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700'
-                }`}
-              >
-                <div className="text-xs font-semibold">{m.label}</div>
-                <div className="truncate text-[10px] opacity-80">{m.desc}</div>
-              </button>
-            );
-          })}
-        </div>
       </div>
     </div>
   );

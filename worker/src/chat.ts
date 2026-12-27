@@ -52,10 +52,21 @@ export async function handleChatRequest(
   }
 
   let systemInstruction = CHAT_SYSTEM_INSTRUCTION;
-  if (!body.incognito && env.DB) {
+  if (env.DB) {
     try {
-      const memories = await getStorage(env).listMemories(35);
-      systemInstruction += formatMemoriesForPrompt(memories);
+      const storage = getStorage(env);
+      const allAvatars = await storage.listAvatars();
+      const activeAvatar = allAvatars.find((a) => a.is_active) ?? allAvatars[0] ?? null;
+      if (activeAvatar) {
+        systemInstruction += `\n\nTu identidad actual: te llamas "${activeAvatar.name}".`;
+        if (activeAvatar.personality) {
+          systemInstruction += `\n\nINSTRUCCIONES DE COMPORTAMIENTO DEFINIDAS POR EL USUARIO PARA "${activeAvatar.name}" (síguelas con prioridad en tu tono, rol, estilo y respuestas):\n${activeAvatar.personality}`;
+        }
+      }
+      if (!body.incognito) {
+        const memories = await storage.listMemories(35);
+        systemInstruction += formatMemoriesForPrompt(memories);
+      }
     } catch {
       // non-fatal if DB read fails
     }

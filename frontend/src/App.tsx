@@ -3,7 +3,6 @@ import {
   LogOut,
   AlertTriangle,
   Bot,
-  FileText,
   EyeOff,
   Eye,
   Calendar,
@@ -70,7 +69,7 @@ import {
   WorkspaceConnectModal,
 } from './components/WorkspaceModal';
 
-type AppMode = 'talk' | 'avatars' | 'plans' | 'memory';
+type AppMode = 'talk' | 'avatars' | 'memory';
 const APP_MODE_STORAGE_KEY = 'avatar_app_mode';
 const INCOGNITO_STORAGE_KEY = 'avatar_incognito';
 
@@ -138,7 +137,7 @@ export function App() {
   const [activePlanId, setActivePlanId] = useState<string | null>(null);
   const [activeMode, setActiveMode] = useState<AppMode>(() => {
     const saved = sessionStorage.getItem(APP_MODE_STORAGE_KEY);
-    if (saved === 'avatars' || saved === 'plans' || saved === 'memory') return saved;
+    if (saved === 'avatars' || saved === 'memory') return saved;
     return 'talk';
   });
   const [immersiveMode, setImmersiveMode] = useState(false);
@@ -684,8 +683,6 @@ export function App() {
             source: 'chat',
           },
         ]);
-        setActiveMode('plans');
-
         restPlanAbortRef.current?.abort();
         const controller = new AbortController();
         restPlanAbortRef.current = controller;
@@ -969,12 +966,6 @@ export function App() {
   }> = [
     { id: 'talk', label: 'Hablar', icon: Bot },
     { id: 'avatars', label: 'Avatares', icon: Users, badge: avatars.length || undefined },
-    {
-      id: 'plans',
-      label: 'Planes',
-      icon: FileText,
-      badge: isPlanning ? 'dot' : plans.length || undefined,
-    },
     { id: 'memory', label: 'Memoria', icon: Brain, badge: memories.length || undefined },
   ];
 
@@ -1132,14 +1123,14 @@ export function App() {
           {/* MODE 1: HABLAR (Avatar Protagonist + Optional Collapsible Chat) */}
           {activeMode === 'talk' && (
             <div
-              className={`grid h-full min-h-0 grid-cols-1 gap-4 ${
+              className={`flex flex-col gap-4 lg:grid lg:h-full lg:min-h-0 ${
                 showChatInTalk ? 'lg:grid-cols-12' : 'lg:grid-cols-1'
               }`}
             >
               {/* Avatar Protagonist Stage */}
               <section
                 aria-label="Escenario del Avatar"
-                className={`relative flex min-h-0 flex-col justify-between rounded-2xl border border-slate-800/90 bg-gradient-to-b from-slate-900/90 via-slate-950 to-slate-950 p-4 ${
+                className={`relative flex shrink-0 flex-col justify-between rounded-2xl border border-slate-800/90 bg-gradient-to-b from-slate-900/90 via-slate-950 to-slate-950 p-4 lg:min-h-0 ${
                   showChatInTalk ? 'lg:col-span-7' : 'mx-auto w-full max-w-4xl'
                 }`}
               >
@@ -1279,36 +1270,7 @@ export function App() {
             </div>
           )}
 
-          {/* MODE 3: PLANES (Full-Screen Document Space) */}
-          {activeMode === 'plans' && (
-            <div className="h-full min-h-0">
-              <ArtifactsPanel
-                activeTab="plans"
-                hideTabs
-                onChangeTab={() => {}}
-                plans={plans}
-                activePlanId={activePlanId}
-                memories={memories}
-                avatars={avatars}
-                activeAvatarId={activeAvatar?.id ?? null}
-                incognito={incognito}
-                liveModel={auth.live_model}
-                chatModel={auth.chat_model}
-                isLiveConnected={isLiveConnected}
-                onSelectPlan={setActivePlanId}
-                onCancelPlan={handleCancelPlan}
-                onDeletePlan={handleDeletePlan}
-                onAddMemory={handleAddMemory}
-                onUpdateMemory={handleUpdateMemory}
-                onDeleteMemory={handleDeleteMemory}
-                onSaveAvatar={handleSaveAvatar}
-                onActivateAvatar={handleActivateAvatar}
-                onDeleteAvatar={handleDeleteAvatar}
-              />
-            </div>
-          )}
-
-          {/* MODE 4: MEMORIA Y AJUSTES (Privacy, Workspace & Cloud Memories) */}
+          {/* MODE 3: MEMORIA Y AJUSTES (Privacy, Workspace & Cloud Memories) */}
           {activeMode === 'memory' && (
             <div className="flex h-full min-h-0 flex-col gap-4">
               {/* Compact Settings & Connections Bar */}
@@ -1390,7 +1352,7 @@ export function App() {
         {/* Mobile Bottom Navigation Bar */}
         <nav
           aria-label="Navegación móvil"
-          className="fixed right-0 bottom-0 left-0 z-30 grid grid-cols-4 border-t border-slate-800/90 bg-slate-950/95 px-2 py-1.5 backdrop-blur lg:hidden"
+          className="fixed right-0 bottom-0 left-0 z-30 grid grid-cols-3 border-t border-slate-800/90 bg-slate-950/95 px-2 py-1.5 backdrop-blur lg:hidden"
         >
           {navItems.map((item) => {
             const Icon = item.icon;

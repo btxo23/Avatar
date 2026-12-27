@@ -248,7 +248,7 @@ class D1StorageAdapter implements StorageAdapter {
     const presetJson = input.preset_3d ? JSON.stringify(input.preset_3d) : null;
     const voiceName = normalizeVoice(input.voice_name);
     const voicePitch = clampPitch(input.voice_pitch);
-    const personality = String(input.personality ?? '').trim().slice(0, 600);
+    const personality = String(input.personality ?? '').trim().slice(0, 2000);
 
     if (input.is_active) {
       await this.db.prepare('UPDATE avatars SET is_active = 0').run();
@@ -323,7 +323,7 @@ class D1StorageAdapter implements StorageAdapter {
       patch.voice_pitch !== undefined ? clampPitch(patch.voice_pitch) : current.voice_pitch;
     const personality =
       patch.personality !== undefined
-        ? String(patch.personality).trim().slice(0, 600)
+        ? String(patch.personality).trim().slice(0, 2000)
         : current.personality;
 
     await this.db

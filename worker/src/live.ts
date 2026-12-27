@@ -197,7 +197,7 @@ export async function handleLiveWebSocket(
         savedVoice = activeAvatar.voice_name;
         effectiveVoiceInstruction += `\n\nTu identidad de orador actual: te llamas "${activeAvatar.name}".`;
         if (activeAvatar.personality) {
-          effectiveVoiceInstruction += ` Personalidad adicional: ${activeAvatar.personality}`;
+          effectiveVoiceInstruction += `\n\nINSTRUCCIONES DE COMPORTAMIENTO DEFINIDAS POR EL USUARIO PARA "${activeAvatar.name}" (síguelas con prioridad en tu tono, rol, estilo y acciones):\n${activeAvatar.personality}`;
         }
       } else {
         savedVoice = await storage.getSetting('live_voice');

@@ -1319,38 +1319,53 @@ export function Avatar3DCanvas({
             if (leftArm) leftArm.rotation.z = -1.12;
             if (rightArm) rightArm.rotation.z = 1.12;
 
+            // Sync normalized rig to raw skeleton before measuring
+            vrm.update(0);
             vrm.scene.updateMatrixWorld(true);
 
-            // Auto-detect exact head/face bone position to frame a crisp portrait
-            const headNode =
-              vrm.humanoid?.getNormalizedBoneNode('head') ||
-              vrm.humanoid?.getRawBoneNode('head');
+            // 1. Normalize scale FIRST so any VRM (meters, cm, chibi, tall) is 1.65 units tall
+            const rawBox = new THREE.Box3().setFromObject(vrm.scene);
+            const rawSize = rawBox.getSize(new THREE.Vector3());
+            const height = rawSize.y > 0.001 ? rawSize.y : Math.max(rawSize.x, rawSize.z, 1);
+            const normScale = 1.65 / height;
+            vrm.scene.scale.multiplyScalar(normScale);
+            vrm.scene.updateMatrixWorld(true);
 
-            const box = new THREE.Box3().setFromObject(vrm.scene);
-            const size = box.getSize(new THREE.Vector3());
-            const pivot = new THREE.Group();
-            pivot.add(vrm.scene);
+            // 2. Measure scaled bounding box & find real head/face center
+            const scaledBox = new THREE.Box3().setFromObject(vrm.scene);
+            const scaledSize = scaledBox.getSize(new THREE.Vector3());
+            const scaledCenter = scaledBox.getCenter(new THREE.Vector3());
 
-            if (headNode) {
-              const headPos = new THREE.Vector3();
-              headNode.getWorldPosition(headPos);
-              // Center the head at the origin so 360° drag orbits the face cleanly
-              vrm.scene.position.sub(headPos);
-              vrm.scene.position.y -= 0.04;
-              const portraitDist = Math.max(0.58, Math.min(1.15, size.y * 0.42));
-              camera.position.set(0, 0.03, portraitDist);
-              camera.lookAt(0, 0.01, 0);
-            } else {
-              const center = box.getCenter(new THREE.Vector3());
-              const maxDim = Math.max(size.x, size.y, size.z) || 1;
-              const scale = 1.65 / maxDim;
-              vrm.scene.scale.setScalar(scale);
-              vrm.scene.position.sub(center.multiplyScalar(scale));
-              camera.position.set(0, 0.2, 2.2);
-              camera.lookAt(0, 0.15, 0);
+            const rawHead =
+              vrm.humanoid?.getRawBoneNode('head') ||
+              vrm.humanoid?.getNormalizedBoneNode('head');
+
+            const faceTarget = new THREE.Vector3(
+              scaledCenter.x,
+              scaledBox.max.y - scaledSize.y * 0.13,
+              scaledCenter.z,
+            );
+
+            if (rawHead) {
+              const bonePos = new THREE.Vector3();
+              rawHead.getWorldPosition(bonePos);
+              // Sanity-check that the head bone is in the upper half of the model
+              if (bonePos.y > scaledBox.min.y + scaledSize.y * 0.55 && bonePos.y <= scaledBox.max.y + 0.1) {
+                // Head bone sits near base of skull/neck; shift up ~0.09 units to center on eyes/face
+                faceTarget.set(bonePos.x, bonePos.y + 0.09, bonePos.z);
+              }
             }
 
-            // Also collect raw morph targets as fallback if expressionManager lacks vowel presets
+            // 3. Center face at world origin inside pivot so 360° drag orbits the face cleanly
+            const pivot = new THREE.Group();
+            vrm.scene.position.sub(faceTarget);
+            pivot.add(vrm.scene);
+
+            // 4. Crisp head-and-shoulders portrait framing (works for 1.65-unit normalized VRM)
+            camera.position.set(0, 0.02, frameless ? 1.12 : 0.96);
+            camera.lookAt(0, 0, 0);
+
+            // Collect raw morph targets as fallback if expressionManager lacks vowel presets
             vrm.scene.traverse((child) => {
               if (child instanceof THREE.Mesh) {
                 child.frustumCulled = false;

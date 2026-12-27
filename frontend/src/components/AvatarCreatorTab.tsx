@@ -766,16 +766,23 @@ export function AvatarCreatorTab({
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-[11px] text-slate-400">
-                    Personalidad y forma de hablar
-                  </label>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-[11px] font-medium text-cyan-200">
+                      Instrucciones de comportamiento (Prompt del avatar)
+                    </label>
+                    <span className="text-[10px] text-slate-500">{personality.length}/2000</span>
+                  </div>
                   <textarea
-                    rows={3}
+                    rows={5}
+                    maxLength={2000}
                     value={personality}
                     onChange={(e) => setPersonality(e.target.value)}
-                    placeholder="Ej: Un zorro curioso y divertido, gran oyente para hablar de emociones..."
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-slate-100 outline-none focus:border-cyan-400"
+                    placeholder="Define cómo debe comportarse este avatar por voz y chat. Ej: Habla en chileno relajado, actúa como un amigo cercano o coach de estudio, hazme preguntas breves y ayúdame a ordenar mis ideas..."
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-400"
                   />
+                  <p className="mt-1 text-[10px] text-slate-400">
+                    Estas instrucciones se aplican automáticamente tanto al hablar en vivo como al chatear por texto.
+                  </p>
                 </div>
               </div>
             )}
