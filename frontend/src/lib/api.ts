@@ -329,12 +329,29 @@ export async function saveSettings(
 
 export type AvatarType = 'svg' | 'image' | '3d-custom' | '3d-file';
 
+export type AvatarSpecies =
+  | 'human'
+  | 'elf'
+  | 'cat'
+  | 'fox'
+  | 'robot'
+  | 'alien'
+  | 'demon'
+  | 'spirit';
+
 export interface AvatarPreset3D {
+  species?: AvatarSpecies;
   skinColor: string;
-  hairStyle: 'short' | 'long' | 'bun' | 'curly' | 'none';
-  hairColor: string;
+  secondaryColor?: string;
+  headWidth?: number;
+  eyeSize?: number;
+  eyeStyle?: 'normal' | 'anime' | 'cat' | 'visor' | 'star';
   eyeColor: string;
-  glasses: 'none' | 'round' | 'square';
+  blush?: boolean;
+  hairStyle: 'short' | 'long' | 'bun' | 'curly' | 'spiky' | 'mohawk' | 'none';
+  hairColor: string;
+  headgear?: 'none' | 'horns' | 'halo' | 'crown' | 'antennae';
+  glasses: 'none' | 'round' | 'square' | 'cyber';
   shirtColor: string;
   headphones: boolean;
 }

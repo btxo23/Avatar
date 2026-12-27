@@ -560,7 +560,7 @@ export function AvatarCanvas({
           </>
         )}
 
-        {customImageUrl && onChangeMouthConfig && (
+        {showPhoto && onChangeMouthConfig && (
           <button
             type="button"
             onClick={() => setCalibrating((prev) => !prev)}
@@ -584,11 +584,11 @@ export function AvatarCanvas({
           </button>
         )}
 
-        {customImageUrl && onResetImage && (
+        {showPhoto && onResetImage && (
           <button
             type="button"
             onClick={onResetImage}
-            aria-label="Volver al avatar SVG por defecto"
+            aria-label="Volver al avatar por defecto"
             className="inline-flex items-center gap-1 rounded-full border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] text-slate-400 transition hover:border-slate-700 hover:text-slate-200"
           >
             <RotateCcw className="h-3 w-3" aria-hidden="true" />
@@ -598,7 +598,7 @@ export function AvatarCanvas({
       </div>
 
       {/* Inline Mouth Calibration Controls */}
-      {customImageUrl && calibrating && onChangeMouthConfig && (
+      {showPhoto && calibrating && onChangeMouthConfig && (
         <div className="mt-3 w-full max-w-xs space-y-2 rounded-xl border border-cyan-500/30 bg-slate-950/80 p-3 text-xs">
           <p className="text-[11px] text-cyan-200">
             Toca o arrastra sobre la foto para ubicar la boca.

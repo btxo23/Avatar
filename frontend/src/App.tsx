@@ -41,7 +41,6 @@ import {
   AvatarState,
   DEFAULT_MOUTH_CONFIG,
 } from './components/AvatarCanvas';
-import { AvatarStudioModal } from './components/AvatarStudioModal';
 import {
   ConnectionStatus,
   SelectedModel,
@@ -95,7 +94,6 @@ export function App() {
   const [avatars, setAvatars] = useState<AvatarRecord[]>([]);
   const [activeAvatarId, setActiveAvatarId] = useState<string | null>(null);
   const [activeModelBuffer, setActiveModelBuffer] = useState<ArrayBuffer | null>(null);
-  const [showAvatarStudio, setShowAvatarStudio] = useState(false);
 
   const [customAvatarUrl, setCustomAvatarUrl] = useState<string | null>(null);
   const [avatarMouth, setAvatarMouth] = useState<AvatarMouthConfig>(DEFAULT_MOUTH_CONFIG);
@@ -122,9 +120,11 @@ export function App() {
   const [sendingChat, setSendingChat] = useState(false);
   const [plans, setPlans] = useState<PlanArtifact[]>([]);
   const [activePlanId, setActivePlanId] = useState<string | null>(null);
-  const [rightTab, setRightTab] = useState<RightPanelTab>(() =>
-    sessionStorage.getItem(RIGHT_TAB_STORAGE_KEY) === 'memory' ? 'memory' : 'plans',
-  );
+  const [rightTab, setRightTab] = useState<RightPanelTab>(() => {
+    const saved = sessionStorage.getItem(RIGHT_TAB_STORAGE_KEY);
+    if (saved === 'memory' || saved === 'avatars') return saved;
+    return 'plans';
+  });
   const [mobileTab, setMobileTab] = useState<'assistant' | 'artifacts'>(() =>
     sessionStorage.getItem(TAB_STORAGE_KEY) === 'artifacts' ? 'artifacts' : 'assistant',
   );
@@ -711,30 +711,76 @@ export function App() {
     [handlePlanEvent, messages, selectedModel],
   );
 
-  const handleUploadAvatar = useCallback(async (compressedDataUrl: string) => {
-    setCustomAvatarUrl(compressedDataUrl);
-    try {
-      await saveSettings({ avatar_image: compressedDataUrl });
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'No se pudo guardar la imagen.');
-    }
-  }, []);
+  const handleUploadAvatar = useCallback(
+    async (compressedDataUrl: string) => {
+      setCustomAvatarUrl(compressedDataUrl);
+      try {
+        if (activeAvatar) {
+          const nextMouth = activeAvatar.mouth_config ?? avatarMouth ?? DEFAULT_MOUTH_CONFIG;
+          setAvatars((prev) =>
+            prev.map((a) =>
+              a.id === activeAvatar.id
+                ? {
+                    ...a,
+                    avatar_type: 'image',
+                    image_data: compressedDataUrl,
+                    mouth_config: nextMouth,
+                  }
+                : a,
+            ),
+          );
+          await updateAvatar(activeAvatar.id, {
+            avatar_type: 'image',
+            image_data: compressedDataUrl,
+            mouth_config: nextMouth,
+          });
+        } else {
+          await saveSettings({ avatar_image: compressedDataUrl });
+        }
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : 'No se pudo guardar la imagen.');
+      }
+    },
+    [activeAvatar, avatarMouth],
+  );
 
   const mouthSaveTimerRef = useRef<number | null>(null);
-  const handleChangeMouthConfig = useCallback((cfg: AvatarMouthConfig) => {
-    setAvatarMouth(cfg);
-    if (mouthSaveTimerRef.current !== null) {
-      window.clearTimeout(mouthSaveTimerRef.current);
-    }
-    mouthSaveTimerRef.current = window.setTimeout(() => {
-      void saveSettings({ avatar_mouth: cfg }).catch(() => {});
-    }, 400);
-  }, []);
+  const handleChangeMouthConfig = useCallback(
+    (cfg: AvatarMouthConfig) => {
+      setAvatarMouth(cfg);
+      const targetAvatarId = activeAvatar?.id ?? null;
+      if (targetAvatarId) {
+        setAvatars((prev) =>
+          prev.map((a) => (a.id === targetAvatarId ? { ...a, mouth_config: cfg } : a)),
+        );
+      }
+      if (mouthSaveTimerRef.current !== null) {
+        window.clearTimeout(mouthSaveTimerRef.current);
+      }
+      mouthSaveTimerRef.current = window.setTimeout(() => {
+        if (targetAvatarId) {
+          void updateAvatar(targetAvatarId, { mouth_config: cfg }).catch(() => {});
+        } else {
+          void saveSettings({ avatar_mouth: cfg }).catch(() => {});
+        }
+      }, 350);
+    },
+    [activeAvatar?.id],
+  );
 
   const handleResetAvatar = useCallback(async () => {
     setCustomAvatarUrl(null);
-    await saveSettings({ avatar_image: null }).catch(() => {});
-  }, []);
+    if (activeAvatar) {
+      setAvatars((prev) =>
+        prev.map((a) =>
+          a.id === activeAvatar.id ? { ...a, avatar_type: 'svg', image_data: null } : a,
+        ),
+      );
+      await updateAvatar(activeAvatar.id, { avatar_type: 'svg', image_data: null }).catch(() => {});
+    } else {
+      await saveSettings({ avatar_image: null }).catch(() => {});
+    }
+  }, [activeAvatar]);
 
   const handleSaveGoogleClientId = useCallback(async (cid: string) => {
     setGoogleClientId(cid);
@@ -1020,11 +1066,14 @@ export function App() {
               </div>
               <button
                 type="button"
-                onClick={() => setShowAvatarStudio(true)}
+                onClick={() => {
+                  setRightTab('avatars');
+                  setMobileTab('artifacts');
+                }}
                 className="inline-flex shrink-0 items-center gap-1 rounded-full border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-0.5 text-[11px] font-medium text-cyan-200 transition hover:bg-cyan-500/20"
               >
                 <Users className="h-3 w-3" aria-hidden="true" />
-                <span>Estudio 3D / Avatares</span>
+                <span>Creador de Avatares</span>
               </button>
             </div>
 
@@ -1076,7 +1125,7 @@ export function App() {
           />
         </section>
 
-        {/* Right Column: Artifacts & Memory Panel */}
+        {/* Right Column: Artifacts, Memory & Avatar Creator Tabs */}
         <div
           className={`min-h-0 lg:col-span-7 lg:block ${
             mobileTab === 'artifacts' ? 'block' : 'hidden'
@@ -1088,6 +1137,8 @@ export function App() {
             plans={plans}
             activePlanId={activePlanId}
             memories={memories}
+            avatars={avatars}
+            activeAvatarId={activeAvatar?.id ?? null}
             incognito={incognito}
             liveModel={auth.live_model}
             chatModel={auth.chat_model}
@@ -1098,20 +1149,12 @@ export function App() {
             onAddMemory={handleAddMemory}
             onUpdateMemory={handleUpdateMemory}
             onDeleteMemory={handleDeleteMemory}
+            onSaveAvatar={handleSaveAvatar}
+            onActivateAvatar={handleActivateAvatar}
+            onDeleteAvatar={handleDeleteAvatar}
           />
         </div>
       </main>
-
-      {showAvatarStudio && (
-        <AvatarStudioModal
-          avatars={avatars}
-          activeAvatarId={activeAvatar?.id ?? null}
-          onSaveAvatar={handleSaveAvatar}
-          onActivateAvatar={handleActivateAvatar}
-          onDeleteAvatar={handleDeleteAvatar}
-          onClose={() => setShowAvatarStudio(false)}
-        />
-      )}
 
       {showWorkspaceConnect && (
         <WorkspaceConnectModal

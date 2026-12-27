@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm';
 import {
   FileText,
   Brain,
+  Users,
   Copy,
   Check,
   Download,
@@ -13,8 +14,9 @@ import {
   Clock,
   Trash2,
 } from 'lucide-react';
-import type { MemoryCategory, MemoryRecord } from '../lib/api';
+import type { AvatarRecord, MemoryCategory, MemoryRecord } from '../lib/api';
 import { MemoryPanel } from './MemoryPanel';
+import { AvatarCreatorTab } from './AvatarCreatorTab';
 
 export interface PlanArtifact {
   id: string;
@@ -26,7 +28,7 @@ export interface PlanArtifact {
   createdAt: string;
 }
 
-export type RightPanelTab = 'plans' | 'memory';
+export type RightPanelTab = 'plans' | 'memory' | 'avatars';
 
 interface ArtifactsPanelProps {
   activeTab: RightPanelTab;
@@ -34,6 +36,8 @@ interface ArtifactsPanelProps {
   plans: PlanArtifact[];
   activePlanId: string | null;
   memories: MemoryRecord[];
+  avatars: AvatarRecord[];
+  activeAvatarId: string | null;
   incognito: boolean;
   liveModel: string;
   chatModel: string;
@@ -44,6 +48,13 @@ interface ArtifactsPanelProps {
   onAddMemory: (category: MemoryCategory, content: string) => Promise<void>;
   onUpdateMemory: (id: string, category: MemoryCategory, content: string) => Promise<void>;
   onDeleteMemory: (id: string) => Promise<void>;
+  onSaveAvatar: (
+    existingId: string | null,
+    payload: Partial<AvatarRecord> & { name: string },
+    pendingGlbBuffer?: ArrayBuffer | null,
+  ) => Promise<void>;
+  onActivateAvatar: (id: string) => Promise<void>;
+  onDeleteAvatar: (id: string) => Promise<void>;
 }
 
 function slugifyFilename(title: string): string {
@@ -64,6 +75,8 @@ export function ArtifactsPanel({
   plans,
   activePlanId,
   memories,
+  avatars,
+  activeAvatarId,
   incognito,
   liveModel,
   chatModel,
@@ -74,6 +87,9 @@ export function ArtifactsPanel({
   onAddMemory,
   onUpdateMemory,
   onDeleteMemory,
+  onSaveAvatar,
+  onActivateAvatar,
+  onDeleteAvatar,
 }: ArtifactsPanelProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -104,7 +120,7 @@ export function ArtifactsPanel({
 
   return (
     <section
-      aria-label="Panel de Artefactos y Memoria"
+      aria-label="Panel de Artefactos, Memoria y Creador de Avatares"
       className="flex h-full flex-col rounded-2xl border border-slate-800 bg-slate-900/70"
     >
       {/* Top Tabs + Actions */}
@@ -138,6 +154,21 @@ export function ArtifactsPanel({
           >
             <Brain className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Memoria{memories.length > 0 ? ` (${memories.length})` : ''}</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'avatars'}
+            onClick={() => onChangeTab('avatars')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              activeTab === 'avatars'
+                ? 'bg-cyan-500/20 text-cyan-200'
+                : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Avatares{avatars.length > 0 ? ` (${avatars.length})` : ''}</span>
           </button>
         </div>
 
@@ -195,7 +226,15 @@ export function ArtifactsPanel({
       </div>
 
       {/* Tab Body */}
-      {activeTab === 'memory' ? (
+      {activeTab === 'avatars' ? (
+        <AvatarCreatorTab
+          avatars={avatars}
+          activeAvatarId={activeAvatarId}
+          onSaveAvatar={onSaveAvatar}
+          onActivateAvatar={onActivateAvatar}
+          onDeleteAvatar={onDeleteAvatar}
+        />
+      ) : activeTab === 'memory' ? (
         <MemoryPanel
           memories={memories}
           incognito={incognito}
