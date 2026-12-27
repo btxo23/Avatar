@@ -20,6 +20,9 @@ env/
 *.egg-info/
 dist/
 build/
+backend/vendor/
+backend/static/
+.firebaserc
 
 # Node / Frontend
 node_modules/
