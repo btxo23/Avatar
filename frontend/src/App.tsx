@@ -6,6 +6,7 @@ import {
   getLiveWebSocketUrl,
   logoutSession,
   sendFastChat,
+  streamStructuredPlanRequest,
 } from './lib/api';
 import { LiveAudioManager } from './lib/audio';
 import { AuthGate } from './components/AuthGate';
@@ -16,7 +17,23 @@ import {
   VoiceControls,
 } from './components/VoiceControls';
 import { ChatPanel, TimelineMessage } from './components/ChatPanel';
-import { ArtifactsPanel } from './components/ArtifactsPanel';
+import { ArtifactsPanel, PlanArtifact } from './components/ArtifactsPanel';
+
+const PLANS_STORAGE_KEY = 'avatar_hito2_plans';
+const TAB_STORAGE_KEY = 'avatar_mobile_tab';
+
+function loadSavedPlans(): PlanArtifact[] {
+  try {
+    const raw = sessionStorage.getItem(PLANS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as PlanArtifact[];
+    return Array.isArray(parsed)
+      ? parsed.map((p) => (p.status === 'streaming' ? { ...p, status: 'done' } : p))
+      : [];
+  } catch {
+    return [];
+  }
+}
 
 export function App() {
   const [authLoading, setAuthLoading] = useState(true);
@@ -37,14 +54,40 @@ export function App() {
   const [micLevel, setMicLevel] = useState(0);
   const [selectedModel, setSelectedModel] = useState<SelectedModel>('flash-lite');
 
-  // Chat & mobile tabs
+  // Chat, Plans & mobile tabs (reload-safe)
   const [messages, setMessages] = useState<TimelineMessage[]>([]);
   const [sendingChat, setSendingChat] = useState(false);
-  const [mobileTab, setMobileTab] = useState<'assistant' | 'artifacts'>('assistant');
+  const [plans, setPlans] = useState<PlanArtifact[]>(loadSavedPlans);
+  const [activePlanId, setActivePlanId] = useState<string | null>(() => {
+    const saved = loadSavedPlans();
+    return saved.length > 0 ? saved[saved.length - 1].id : null;
+  });
+  const [mobileTab, setMobileTab] = useState<'assistant' | 'artifacts'>(() => {
+    const saved = sessionStorage.getItem(TAB_STORAGE_KEY);
+    return saved === 'artifacts' ? 'artifacts' : 'assistant';
+  });
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<LiveAudioManager | null>(null);
   const pingIntervalRef = useRef<number | null>(null);
+  const intentionalCloseRef = useRef(false);
+  const restPlanAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(PLANS_STORAGE_KEY, JSON.stringify(plans.slice(-15)));
+    } catch {
+      // ignore storage quota
+    }
+  }, [plans]);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(TAB_STORAGE_KEY, mobileTab);
+    } catch {
+      // ignore
+    }
+  }, [mobileTab]);
 
   const loadAuthStatus = useCallback(async () => {
     setAuthLoading(true);
@@ -63,6 +106,7 @@ export function App() {
   }, [loadAuthStatus]);
 
   const stopVoiceSession = useCallback(async () => {
+    intentionalCloseRef.current = true;
     if (pingIntervalRef.current !== null) {
       window.clearInterval(pingIntervalRef.current);
       pingIntervalRef.current = null;
@@ -90,6 +134,7 @@ export function App() {
   useEffect(() => {
     return () => {
       void stopVoiceSession();
+      restPlanAbortRef.current?.abort();
     };
   }, [stopVoiceSession]);
 
@@ -121,19 +166,78 @@ export function App() {
     [],
   );
 
+  const handlePlanEvent = useCallback(
+    (msg: {
+      type: string;
+      planId?: string;
+      title?: string;
+      model?: string;
+      delta?: string;
+      markdown?: string;
+      message?: string;
+    }) => {
+      const id = msg.planId || `plan-${Date.now()}`;
+      if (msg.type === 'plan_started') {
+        const newPlan: PlanArtifact = {
+          id,
+          title: msg.title || 'Plan estructurado',
+          model: msg.model || 'gemini-4-neon',
+          markdown: '',
+          status: 'streaming',
+          createdAt: new Date().toLocaleTimeString('es-CL', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+        };
+        setPlans((prev) => [...prev, newPlan]);
+        setActivePlanId(id);
+      } else if (msg.type === 'plan_chunk' && msg.delta) {
+        setPlans((prev) =>
+          prev.map((p) => (p.id === id ? { ...p, markdown: p.markdown + msg.delta } : p)),
+        );
+      } else if (msg.type === 'plan_complete') {
+        setPlans((prev) =>
+          prev.map((p) =>
+            p.id === id
+              ? {
+                  ...p,
+                  title: msg.title || p.title,
+                  model: msg.model || p.model,
+                  markdown: msg.markdown ?? p.markdown,
+                  status: 'done',
+                }
+              : p,
+          ),
+        );
+      } else if (msg.type === 'plan_cancelled') {
+        setPlans((prev) =>
+          prev.map((p) => (p.id === id ? { ...p, status: 'cancelled' } : p)),
+        );
+      } else if (msg.type === 'plan_error') {
+        setPlans((prev) =>
+          prev.map((p) =>
+            p.id === id
+              ? { ...p, status: 'error', errorMessage: msg.message || 'Error generando el plan.' }
+              : p,
+          ),
+        );
+      }
+    },
+    [],
+  );
+
   const startVoiceSession = useCallback(async () => {
     setErrorBanner(null);
+    intentionalCloseRef.current = false;
     setConnectionStatus('connecting');
-    setStatusDetail('Solicitando micrófono y conectando con Gemini Live...');
+    setStatusDetail('Solicitando acceso al micrófono...');
 
     try {
-      const ws = new WebSocket(getLiveWebSocketUrl());
-      ws.binaryType = 'arraybuffer';
-      wsRef.current = ws;
-
+      // 1. Initialize mic & AudioWorklet FIRST (prevents WS race while user accepts mic popup)
       const audio = new LiveAudioManager({
         onPcmChunk: (pcmBuffer) => {
-          if (ws.readyState === WebSocket.OPEN) {
+          const ws = wsRef.current;
+          if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(pcmBuffer);
           }
         },
@@ -142,8 +246,14 @@ export function App() {
         onSpeakingChange: (speaking) => setIsSpeaking(speaking),
       });
       audioRef.current = audio;
-
       await audio.start();
+
+      // 2. Open WebSocket AFTER mic is ready and attach all listeners synchronously
+      setStatusDetail('Conectando con Gemini Live...');
+      const plannerChoice = selectedModel === 'carbon' ? 'carbon' : 'neon';
+      const ws = new WebSocket(getLiveWebSocketUrl(plannerChoice));
+      ws.binaryType = 'arraybuffer';
+      wsRef.current = ws;
 
       ws.onopen = () => {
         setStatusDetail('Conectado. Preparando sesión de voz...');
@@ -168,7 +278,7 @@ export function App() {
               setStatusDetail(
                 msg.resumed
                   ? 'Sesión renovada sin cortes. Habla cuando quieras.'
-                  : 'Listo. Habla cuando quieras (puedes interrumpir en cualquier momento).',
+                  : 'Listo. Habla cuando quieras (puedes interrumpir o pedir planes complejos).',
               );
             } else if (msg.status === 'reconnecting') {
               setConnectionStatus('reconnecting');
@@ -179,6 +289,14 @@ export function App() {
           } else if (msg.type === 'transcript') {
             const role = msg.role === 'user' ? 'user' : 'model';
             appendOrUpdateVoiceTranscript(role, msg.text || '', Boolean(msg.finished));
+          } else if (
+            msg.type === 'plan_started' ||
+            msg.type === 'plan_chunk' ||
+            msg.type === 'plan_complete' ||
+            msg.type === 'plan_cancelled' ||
+            msg.type === 'plan_error'
+          ) {
+            handlePlanEvent(msg);
           } else if (msg.type === 'error') {
             setErrorBanner(msg.message || 'Error en la sesión de voz.');
             setConnectionStatus('error');
@@ -189,11 +307,13 @@ export function App() {
       };
 
       ws.onerror = () => {
-        setErrorBanner('No se pudo conectar al WebSocket de voz.');
+        if (!intentionalCloseRef.current) {
+          setErrorBanner('No se pudo conectar al WebSocket de voz. Intenta nuevamente.');
+        }
       };
 
       ws.onclose = (ev) => {
-        if (ev.code === 1008 || ev.code === 4401) {
+        if (!intentionalCloseRef.current && (ev.code === 1008 || ev.code === 4401)) {
           setErrorBanner('Tu sesión expiró. Vuelve a ingresar tu clave.');
           setAuth((prev) => ({ ...prev, authenticated: false }));
         }
@@ -209,7 +329,7 @@ export function App() {
       setErrorBanner(message);
       await stopVoiceSession();
     }
-  }, [appendOrUpdateVoiceTranscript, stopVoiceSession]);
+  }, [appendOrUpdateVoiceTranscript, handlePlanEvent, selectedModel, stopVoiceSession]);
 
   const handleToggleVoice = useCallback(() => {
     if (
@@ -231,11 +351,30 @@ export function App() {
     });
   }, []);
 
+  const handleSelectModel = useCallback((model: SelectedModel) => {
+    setSelectedModel(model);
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      const plannerChoice = model === 'carbon' ? 'carbon' : 'neon';
+      wsRef.current.send(JSON.stringify({ type: 'set_planner_model', model: plannerChoice }));
+    }
+  }, []);
+
+  const handleCancelPlan = useCallback((planId: string) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'cancel_plan', planId }));
+    }
+    if (restPlanAbortRef.current) {
+      restPlanAbortRef.current.abort();
+      restPlanAbortRef.current = null;
+    }
+    setPlans((prev) => prev.map((p) => (p.id === planId ? { ...p, status: 'cancelled' } : p)));
+  }, []);
+
   const handleSendMessage = useCallback(
     async (text: string) => {
       setErrorBanner(null);
 
-      // If Live WebSocket is open, send text directly into the live session
+      // 1. If Live WebSocket is open, send text directly into the live session
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         setMessages((prev) => [
           ...prev,
@@ -245,7 +384,63 @@ export function App() {
         return;
       }
 
-      // Otherwise use stateless fast text chat (gemini-3.5-flash-lite)
+      // 2. If Neon or Carbon is selected in text mode, stream a structured plan to ArtifactsPanel!
+      if (selectedModel === 'neon' || selectedModel === 'carbon') {
+        const planId = `rest-plan-${Date.now()}`;
+        const title = text.length > 58 ? `${text.slice(0, 55)}...` : text;
+        setMessages((prev) => [
+          ...prev,
+          { id: `chat-u-${Date.now()}`, role: 'user', text, source: 'chat' },
+          {
+            id: `chat-m-${Date.now() + 1}`,
+            role: 'model',
+            text: `Generando plan estructurado con ${selectedModel === 'carbon' ? 'Gemini 4 Carbon' : 'Gemini 4 Neon'} en el Panel de Artefactos...`,
+            source: 'chat',
+          },
+        ]);
+        setMobileTab('artifacts');
+
+        restPlanAbortRef.current?.abort();
+        const controller = new AbortController();
+        restPlanAbortRef.current = controller;
+
+        handlePlanEvent({
+          type: 'plan_started',
+          planId,
+          title,
+          model: selectedModel === 'carbon' ? 'gemini-4-carbon' : 'gemini-4-neon',
+        });
+
+        try {
+          await streamStructuredPlanRequest(
+            { titulo: title, objetivo: text, model: selectedModel },
+            (ev) => {
+              if (ev.type === 'plan_started') return; // already initialized with planId
+              handlePlanEvent({ ...ev, planId });
+            },
+            controller.signal,
+          );
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            handlePlanEvent({ type: 'plan_cancelled', planId });
+          } else if (err instanceof Error && err.message === 'UNAUTHORIZED') {
+            setAuth((prev) => ({ ...prev, authenticated: false }));
+          } else {
+            handlePlanEvent({
+              type: 'plan_error',
+              planId,
+              message: err instanceof Error ? err.message : 'Error generando el plan.',
+            });
+          }
+        } finally {
+          if (restPlanAbortRef.current === controller) {
+            restPlanAbortRef.current = null;
+          }
+        }
+        return;
+      }
+
+      // 3. Otherwise use stateless fast text chat (gemini-3.5-flash-lite)
       const userMsg: TimelineMessage = {
         id: `chat-u-${Date.now()}`,
         role: 'user',
@@ -281,11 +476,12 @@ export function App() {
         setSendingChat(false);
       }
     },
-    [messages],
+    [handlePlanEvent, messages, selectedModel],
   );
 
   const handleLogout = useCallback(async () => {
     await stopVoiceSession();
+    restPlanAbortRef.current?.abort();
     await logoutSession();
     setAuth((prev) => ({ ...prev, authenticated: false }));
     setMessages([]);
@@ -304,11 +500,14 @@ export function App() {
   }
 
   const isLiveConnected = connectionStatus === 'ready';
+  const isPlanning = plans.some((p) => p.status === 'streaming');
   const avatarState: AvatarState = isSpeaking
     ? 'speaking'
-    : isLiveConnected && !muted
-      ? 'listening'
-      : 'idle';
+    : isPlanning
+      ? 'planning'
+      : isLiveConnected && !muted
+        ? 'listening'
+        : 'idle';
   const avatarAudioLevel = isSpeaking ? outputAudioLevel : isLiveConnected ? micLevel * 0.45 : 0;
 
   return (
@@ -323,7 +522,9 @@ export function App() {
             <h1 className="text-sm font-semibold leading-tight text-slate-100">
               Avatar Personal
             </h1>
-            <p className="text-[11px] text-slate-400">Gemini Live + Flash-Lite</p>
+            <p className="text-[11px] text-slate-400">
+              Gemini Live · Flash-Lite · Neon / Carbon
+            </p>
           </div>
         </div>
 
@@ -389,7 +590,9 @@ export function App() {
           }`}
         >
           <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Artefactos</span>
+          <span>
+            Artefactos{plans.length > 0 ? ` (${plans.length})` : ''}
+          </span>
         </button>
       </div>
 
@@ -406,7 +609,15 @@ export function App() {
             <AvatarCanvas
               state={avatarState}
               audioLevel={avatarAudioLevel}
-              emotion={isSpeaking ? 'happy' : isLiveConnected ? 'curious' : 'neutral'}
+              emotion={
+                isSpeaking
+                  ? 'happy'
+                  : isPlanning
+                    ? 'focused'
+                    : isLiveConnected
+                      ? 'curious'
+                      : 'neutral'
+              }
             />
             <div className="mt-4">
               <VoiceControls
@@ -416,7 +627,7 @@ export function App() {
                 statusDetail={statusDetail}
                 onToggleVoice={handleToggleVoice}
                 onToggleMute={handleToggleMute}
-                onSelectModel={setSelectedModel}
+                onSelectModel={handleSelectModel}
               />
             </div>
           </div>
@@ -436,9 +647,13 @@ export function App() {
           }`}
         >
           <ArtifactsPanel
+            plans={plans}
+            activePlanId={activePlanId}
             liveModel={auth.live_model}
             chatModel={auth.chat_model}
             isLiveConnected={isLiveConnected}
+            onSelectPlan={setActivePlanId}
+            onCancelPlan={handleCancelPlan}
           />
         </div>
       </main>

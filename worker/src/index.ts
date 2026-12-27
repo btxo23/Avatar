@@ -8,6 +8,7 @@ import {
 } from './auth';
 import { handleChatRequest } from './chat';
 import { handleLiveWebSocket } from './live';
+import { handlePlanSseRequest } from './planner';
 import type { Env } from './types';
 
 function getCorsHeaders(request: Request, env: Env): Record<string, string> {
@@ -101,7 +102,7 @@ export default {
       );
     }
 
-    // 3. Protected fast text chat
+    // 3. Protected fast text chat (gemini-3.5-flash-lite)
     if (url.pathname === '/api/chat' && request.method === 'POST') {
       const token = extractTokenFromRequest(request);
       if (!(await verifySessionToken(token, env))) {
@@ -113,7 +114,19 @@ export default {
       return handleChatRequest(request, env, corsHeaders);
     }
 
-    // 4. Protected Live WebSocket (reject BEFORE upgrading if unauthenticated)
+    // 4. Protected structured planner SSE endpoint (gemini-4-neon / gemini-4-carbon)
+    if (url.pathname === '/api/plan' && request.method === 'POST') {
+      const token = extractTokenFromRequest(request);
+      if (!(await verifySessionToken(token, env))) {
+        return Response.json(
+          { detail: 'Sesión no autenticada. Ingresa tu clave personal.' },
+          { status: 401, headers: corsHeaders },
+        );
+      }
+      return handlePlanSseRequest(request, env, corsHeaders);
+    }
+
+    // 5. Protected Live WebSocket (reject BEFORE upgrading if unauthenticated)
     if (url.pathname === '/ws/live') {
       if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
         return new Response('Expected WebSocket upgrade', { status: 426 });
@@ -122,10 +135,11 @@ export default {
       if (!(await verifySessionToken(token, env))) {
         return new Response('Unauthorized', { status: 401 });
       }
-      return handleLiveWebSocket(env);
+      const plannerParam = url.searchParams.get('planner');
+      return handleLiveWebSocket(env, plannerParam);
     }
 
-    // 5. Static frontend SPA (Vite build)
+    // 6. Static frontend SPA (Vite build)
     return env.ASSETS.fetch(request);
   },
 };

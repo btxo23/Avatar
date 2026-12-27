@@ -1,99 +1,315 @@
-import { FileText, Brain, ShieldCheck, Cpu } from 'lucide-react';
+import { useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import {
+  FileText,
+  Copy,
+  Check,
+  Download,
+  Square,
+  Loader2,
+  Sparkles,
+  Clock,
+} from 'lucide-react';
+
+export interface PlanArtifact {
+  id: string;
+  title: string;
+  model: string;
+  markdown: string;
+  status: 'streaming' | 'done' | 'cancelled' | 'error';
+  errorMessage?: string;
+  createdAt: string;
+}
 
 interface ArtifactsPanelProps {
+  plans: PlanArtifact[];
+  activePlanId: string | null;
   liveModel: string;
   chatModel: string;
   isLiveConnected: boolean;
+  onSelectPlan: (id: string) => void;
+  onCancelPlan: (id: string) => void;
+}
+
+function slugifyFilename(title: string): string {
+  return (
+    title
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60) || 'plan-estructurado'
+  );
 }
 
 export function ArtifactsPanel({
+  plans,
+  activePlanId,
   liveModel,
   chatModel,
   isLiveConnected,
+  onSelectPlan,
+  onCancelPlan,
 }: ArtifactsPanelProps) {
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const activePlan =
+    plans.find((p) => p.id === activePlanId) ?? plans[plans.length - 1] ?? null;
+
+  async function handleCopy(plan: PlanArtifact) {
+    try {
+      await navigator.clipboard.writeText(plan.markdown);
+      setCopiedId(plan.id);
+      window.setTimeout(() => setCopiedId((prev) => (prev === plan.id ? null : prev)), 2000);
+    } catch {
+      // clipboard blocked
+    }
+  }
+
+  function handleDownload(plan: PlanArtifact) {
+    const blob = new Blob([plan.markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${slugifyFilename(plan.title)}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <section
       aria-label="Panel de Artefactos"
       className="flex h-full flex-col rounded-2xl border border-slate-800 bg-slate-900/70"
     >
-      <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
         <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
           <FileText className="h-4 w-4 text-cyan-400" aria-hidden="true" />
           <span>Panel de Artefactos</span>
+          {activePlan?.status === 'streaming' && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
+              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              <span>Generando...</span>
+            </span>
+          )}
         </div>
-        <span className="rounded-full border border-slate-700 bg-slate-800 px-2.5 py-0.5 text-[11px] text-slate-300">
-          Hito 1
-        </span>
+
+        {activePlan ? (
+          <div className="flex items-center gap-1.5">
+            {activePlan.status === 'streaming' && (
+              <button
+                type="button"
+                onClick={() => onCancelPlan(activePlan.id)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-xs font-medium text-rose-200 transition hover:bg-rose-500/25"
+              >
+                <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                <span>Cancelar</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!activePlan.markdown}
+              onClick={() => void handleCopy(activePlan)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:opacity-40"
+            >
+              {copiedId === activePlan.id ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                  <span>Copiado</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Copiar</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={!activePlan.markdown}
+              onClick={() => handleDownload(activePlan)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-xs font-medium text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-40"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>.md</span>
+            </button>
+          </div>
+        ) : (
+          <span className="rounded-full border border-slate-700 bg-slate-800 px-2.5 py-0.5 text-[11px] text-slate-300">
+            Doble Velocidad · Hito 2
+          </span>
+        )}
       </div>
 
-      <div className="flex flex-1 flex-col justify-between gap-4 overflow-y-auto p-5">
-        <div className="space-y-4">
-          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
-            <h2 className="text-sm font-semibold text-slate-100">
-              Núcleo de Voz y Chat listo
-            </h2>
-            <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
-              En este <strong>Hito 1</strong> ya puedes validar el candado personal, la voz
-              bidireccional en tiempo real con interrupciones (<em>barge-in</em>), la
-              sincronización labial del avatar y el chat rápido con costo mínimo.
-            </p>
-          </div>
+      {/* Session Plan History Strip */}
+      {plans.length > 0 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto border-b border-slate-800/80 bg-slate-950/40 px-4 py-2">
+          <Clock className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+          {plans.map((p) => {
+            const isSelected = activePlan?.id === p.id;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => onSelectPlan(p.id)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
+                  isSelected
+                    ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
+                    : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                }`}
+              >
+                {p.status === 'streaming' && (
+                  <Loader2 className="h-3 w-3 animate-spin text-amber-400" aria-hidden="true" />
+                )}
+                <span className="max-w-44 truncate">{p.title}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3.5">
-              <div className="flex items-center gap-2 text-xs font-medium text-cyan-300">
-                <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Modelos activos</span>
-              </div>
-              <dl className="mt-2 space-y-1 text-xs text-slate-400">
-                <div className="flex justify-between gap-2">
-                  <dt>Voz Live:</dt>
-                  <dd className="font-mono text-slate-200">{liveModel}</dd>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <dt>Chat rápido:</dt>
-                  <dd className="font-mono text-slate-200">{chatModel}</dd>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <dt>Estado WS:</dt>
-                  <dd className={isLiveConnected ? 'text-emerald-400' : 'text-slate-400'}>
-                    {isLiveConnected ? 'Conectado' : 'En espera'}
-                  </dd>
-                </div>
-              </dl>
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto p-5">
+        {activePlan ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-950/70 px-2 py-0.5 font-mono text-cyan-300">
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                {activePlan.model}
+              </span>
+              <span>
+                {activePlan.status === 'cancelled'
+                  ? 'Cancelado por el usuario'
+                  : activePlan.status === 'error'
+                    ? 'Error en generación'
+                    : activePlan.createdAt}
+              </span>
             </div>
 
-            <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3.5">
-              <div className="flex items-center gap-2 text-xs font-medium text-emerald-300">
-                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Protección activa</span>
+            {activePlan.status === 'error' && activePlan.errorMessage && (
+              <div
+                role="alert"
+                className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200"
+              >
+                {activePlan.errorMessage}
               </div>
-              <p className="mt-2 text-xs leading-relaxed text-slate-400">
-                Sesión autenticada con cookie <code className="font-mono">HttpOnly</code> firmada.
-                REST y WebSockets bloquean accesos no autorizados antes de llamar a Gemini.
+            )}
+
+            {activePlan.markdown ? (
+              <article className="prose-avatar space-y-3 text-sm leading-relaxed text-slate-200">
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  components={{
+                    h1: ({ children }) => (
+                      <h1 className="border-b border-slate-800 pb-2 text-lg font-bold text-slate-50">
+                        {children}
+                      </h1>
+                    ),
+                    h2: ({ children }) => (
+                      <h2 className="mt-5 text-base font-semibold text-cyan-300">{children}</h2>
+                    ),
+                    h3: ({ children }) => (
+                      <h3 className="mt-4 text-sm font-semibold text-slate-100">{children}</h3>
+                    ),
+                    p: ({ children }) => <p className="text-slate-200">{children}</p>,
+                    ul: ({ children }) => (
+                      <ul className="list-disc space-y-1 pl-5 text-slate-200">{children}</ul>
+                    ),
+                    ol: ({ children }) => (
+                      <ol className="list-decimal space-y-1 pl-5 text-slate-200">{children}</ol>
+                    ),
+                    li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+                    strong: ({ children }) => (
+                      <strong className="font-semibold text-white">{children}</strong>
+                    ),
+                    blockquote: ({ children }) => (
+                      <blockquote className="border-l-2 border-cyan-500/60 pl-3 text-slate-300 italic">
+                        {children}
+                      </blockquote>
+                    ),
+                    code: ({ children }) => (
+                      <code className="rounded bg-slate-950 px-1.5 py-0.5 font-mono text-xs text-cyan-300">
+                        {children}
+                      </code>
+                    ),
+                    pre: ({ children }) => (
+                      <pre className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950 p-3 text-xs">
+                        {children}
+                      </pre>
+                    ),
+                    table: ({ children }) => (
+                      <div className="overflow-x-auto rounded-xl border border-slate-800">
+                        <table className="w-full border-collapse text-left text-xs">{children}</table>
+                      </div>
+                    ),
+                    thead: ({ children }) => (
+                      <thead className="bg-slate-950/90 text-slate-300">{children}</thead>
+                    ),
+                    th: ({ children }) => (
+                      <th className="border-b border-slate-800 px-3 py-2 font-semibold">
+                        {children}
+                      </th>
+                    ),
+                    td: ({ children }) => (
+                      <td className="border-b border-slate-800/60 px-3 py-2 text-slate-200">
+                        {children}
+                      </td>
+                    ),
+                  }}
+                >
+                  {activePlan.markdown}
+                </ReactMarkdown>
+              </article>
+            ) : activePlan.status === 'streaming' ? (
+              <div className="flex items-center gap-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-xs text-slate-300">
+                <Loader2 className="h-4 w-4 animate-spin text-amber-400" aria-hidden="true" />
+                <span>
+                  Estructurando <strong>{activePlan.title}</strong> en segundo plano sin
+                  interrumpir tu conversación...
+                </span>
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+              <h2 className="text-sm font-semibold text-slate-100">
+                Arquitectura de Doble Velocidad lista
+              </h2>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
+                Pide un plan complejo por <strong>voz en vivo</strong> (por ejemplo: &ldquo;Arma un
+                cronograma de 4 semanas para lanzar mi proyecto&rdquo;) y el asistente lo construirá
+                en segundo plano aquí sin cortar la conversación. También puedes seleccionar{' '}
+                <strong>Neon</strong> o <strong>Carbon</strong> abajo y escribir tu solicitud
+                directamente.
               </p>
             </div>
-          </div>
 
-          <div className="rounded-xl border border-dashed border-slate-800 bg-slate-950/30 p-4">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
-              <Brain className="h-4 w-4 text-amber-400" aria-hidden="true" />
-              <span>Próximos hitos en este panel</span>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3.5 text-xs text-slate-400">
+                <div className="font-semibold text-cyan-300">Voz + Chat rápido</div>
+                <p className="mt-1 font-mono text-slate-200">{liveModel}</p>
+                <p className="font-mono text-slate-300">{chatModel}</p>
+                <p className="mt-1 text-[11px]">
+                  Estado WS:{' '}
+                  <span className={isLiveConnected ? 'text-emerald-400' : 'text-slate-500'}>
+                    {isLiveConnected ? 'Conectado' : 'En espera'}
+                  </span>
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3.5 text-xs text-slate-400">
+                <div className="font-semibold text-amber-300">Planificación profunda</div>
+                <p className="mt-1 font-mono text-slate-200">gemini-4-neon (default)</p>
+                <p className="font-mono text-slate-300">gemini-4-carbon (escalado)</p>
+                <p className="mt-1 text-[11px]">Streaming Markdown + descarga .md + cancelación</p>
+              </div>
             </div>
-            <ul className="mt-2 space-y-1.5 text-xs text-slate-400">
-              <li>
-                • <strong>Hito 2:</strong> Planes estructurados en Markdown en segundo plano con{' '}
-                <code className="font-mono">gemini-4-neon</code> /{' '}
-                <code className="font-mono">gemini-4-carbon</code>, descarga{' '}
-                <code className="font-mono">.md</code> y cancelación en vivo.
-              </li>
-              <li>
-                • <strong>Hito 3:</strong> Pestaña de Memoria persistente en Supabase (PostgreSQL) y
-                Modo Incógnito.
-              </li>
-            </ul>
           </div>
-        </div>
+        )}
       </div>
     </section>
   );

@@ -1,3 +1,4 @@
+import { resolvePlannerModel, streamStructuredPlan, type PlannerModelId } from './planner';
 import { VOICE_SYSTEM_INSTRUCTION, type Env } from './types';
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
@@ -19,10 +20,22 @@ function base64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
+interface LiveFunctionCall {
+  id: string;
+  name: string;
+  args?: Record<string, unknown>;
+}
+
 interface GeminiLiveMessage {
   setupComplete?: Record<string, unknown>;
   goAway?: { timeLeft?: string };
   sessionResumptionUpdate?: { newHandle?: string; resumable?: boolean };
+  toolCall?: {
+    functionCalls?: LiveFunctionCall[];
+  };
+  toolCallCancellation?: {
+    ids?: string[];
+  };
   serverContent?: {
     interrupted?: boolean;
     turnComplete?: boolean;
@@ -46,11 +59,48 @@ function safeSendJson(ws: WebSocket, data: unknown): void {
 }
 
 /**
- * Bidirectional WebSocket bridge between the browser and Gemini Live API (gemini-live-1).
- * Handles PCM 16kHz in -> 24kHz out, barge-in interruptions, live transcripts,
- * and seamless GoAway session resumption.
+ * Compact non-blocking tool schema (minimal fields to avoid 1008 errors on Live API).
  */
-export async function handleLiveWebSocket(env: Env): Promise<Response> {
+const LIVE_TOOLS = [
+  {
+    functionDeclarations: [
+      {
+        name: 'generar_plan_estructurado',
+        behavior: 'NON_BLOCKING',
+        description:
+          'Genera en segundo plano un plan estructurado detallado en Markdown (proyecto, cronograma, rutina, lluvia de ideas o estrategia) y lo muestra en el Panel de Artefactos.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            titulo: {
+              type: 'STRING',
+              description: 'Título corto y claro del plan',
+            },
+            objetivo: {
+              type: 'STRING',
+              description: 'Objetivo detallado, contexto y restricciones del usuario',
+            },
+            tipo: {
+              type: 'STRING',
+              description: 'proyecto | cronograma | rutina | lluvia_de_ideas | estrategia',
+            },
+          },
+          required: ['titulo', 'objetivo'],
+        },
+      },
+    ],
+  },
+];
+
+/**
+ * Bidirectional WebSocket bridge between the browser and Gemini Live API (gemini-live-1).
+ * Hito 2: adds non-blocking background delegation to gemini-4-neon / gemini-4-carbon
+ * with live Markdown streaming, WHEN_IDLE tool responses, and instant cancellation.
+ */
+export async function handleLiveWebSocket(
+  env: Env,
+  initialPlannerChoice?: string | null,
+): Promise<Response> {
   if (!env.GEMINI_API_KEY) {
     return Response.json(
       { detail: 'GEMINI_API_KEY no está configurada en el servidor.' },
@@ -65,11 +115,118 @@ export async function handleLiveWebSocket(env: Env): Promise<Response> {
   const liveModel = env.GEMINI_LIVE_MODEL || 'gemini-live-1';
   const liveVoice = env.GEMINI_LIVE_VOICE || 'Aoede';
 
+  let plannerModel: PlannerModelId = resolvePlannerModel(initialPlannerChoice ?? undefined);
   let upstreamWs: WebSocket | null = null;
   let upstreamReady = false;
   let resumptionHandle: string | null = null;
   let browserClosed = false;
   let reconnecting = false;
+
+  const activePlans = new Map<string, AbortController>();
+
+  const runNonBlockingPlan = (call: LiveFunctionCall) => {
+    const planId = call.id || `plan-${Date.now()}`;
+    const args = call.args ?? {};
+    const titulo = String(args.titulo ?? 'Plan estructurado').trim() || 'Plan estructurado';
+    const objetivo = String(args.objetivo ?? titulo).trim();
+    const tipo = typeof args.tipo === 'string' ? args.tipo : undefined;
+    const model = plannerModel;
+
+    const controller = new AbortController();
+    activePlans.set(planId, controller);
+
+    safeSendJson(serverWs, {
+      type: 'plan_started',
+      planId,
+      title: titulo,
+      model,
+    });
+
+    void (async () => {
+      try {
+        const result = await streamStructuredPlan(
+          { titulo, objetivo, tipo, model },
+          env,
+          (delta) => {
+            if (!browserClosed) {
+              safeSendJson(serverWs, {
+                type: 'plan_chunk',
+                planId,
+                delta,
+              });
+            }
+          },
+          controller.signal,
+        );
+
+        activePlans.delete(planId);
+        if (!browserClosed) {
+          safeSendJson(serverWs, {
+            type: 'plan_complete',
+            planId,
+            title: titulo,
+            model: result.effectiveModel,
+            markdown: result.markdown,
+          });
+        }
+
+        // Notify Gemini Live with WHEN_IDLE so it never interrupts the user mid-sentence
+        if (upstreamWs && upstreamReady) {
+          safeSendJson(upstreamWs, {
+            toolResponse: {
+              functionResponses: [
+                {
+                  id: call.id,
+                  name: call.name,
+                  response: {
+                    status: 'ok',
+                    titulo,
+                    modelo: result.effectiveModel,
+                    resumen: `Plan "${titulo}" completado y visible en el Panel de Artefactos (${result.markdown.length} caracteres).`,
+                  },
+                  scheduling: 'WHEN_IDLE',
+                },
+              ],
+            },
+          });
+        }
+      } catch (err) {
+        activePlans.delete(planId);
+        const cancelled = err instanceof DOMException && err.name === 'AbortError';
+        if (!browserClosed) {
+          if (cancelled) {
+            safeSendJson(serverWs, { type: 'plan_cancelled', planId });
+          } else {
+            safeSendJson(serverWs, {
+              type: 'plan_error',
+              planId,
+              message: err instanceof Error ? err.message : 'Error generando el plan.',
+            });
+          }
+        }
+
+        if (upstreamWs && upstreamReady) {
+          safeSendJson(upstreamWs, {
+            toolResponse: {
+              functionResponses: [
+                {
+                  id: call.id,
+                  name: call.name,
+                  response: cancelled
+                    ? { status: 'cancelled', detalle: 'El usuario canceló la generación del plan.' }
+                    : {
+                        status: 'error',
+                        detalle: err instanceof Error ? err.message : 'Error generando el plan.',
+                      },
+                  scheduling: 'WHEN_IDLE',
+                },
+              ],
+            },
+          });
+        }
+      }
+    })();
+  };
 
   const connectUpstream = async (isResume: boolean): Promise<void> => {
     upstreamReady = false;
@@ -106,6 +263,7 @@ export async function handleLiveWebSocket(env: Env): Promise<Response> {
         systemInstruction: {
           parts: [{ text: VOICE_SYSTEM_INSTRUCTION }],
         },
+        tools: LIVE_TOOLS,
         inputAudioTranscription: {},
         outputAudioTranscription: {},
         sessionResumption: resumptionHandle ? { handle: resumptionHandle } : {},
@@ -135,6 +293,7 @@ export async function handleLiveWebSocket(env: Env): Promise<Response> {
             type: 'status',
             status: 'ready',
             model: liveModel,
+            planner_model: plannerModel,
             resumed: isResume,
           });
           return;
@@ -158,6 +317,25 @@ export async function handleLiveWebSocket(env: Env): Promise<Response> {
           }
           await connectUpstream(true);
           return;
+        }
+
+        // Hito 2: Non-blocking tool calls from Gemini Live
+        if (msg.toolCall?.functionCalls?.length) {
+          for (const call of msg.toolCall.functionCalls) {
+            if (call.name === 'generar_plan_estructurado') {
+              runNonBlockingPlan(call);
+            }
+          }
+        }
+
+        if (msg.toolCallCancellation?.ids?.length) {
+          for (const id of msg.toolCallCancellation.ids) {
+            const ctrl = activePlans.get(id);
+            if (ctrl) {
+              ctrl.abort();
+              activePlans.delete(id);
+            }
+          }
         }
 
         const sc = msg.serverContent;
@@ -254,9 +432,30 @@ export async function handleLiveWebSocket(env: Env): Promise<Response> {
 
     if (typeof event.data === 'string') {
       try {
-        const msg = JSON.parse(event.data) as { type?: string; text?: string };
+        const msg = JSON.parse(event.data) as {
+          type?: string;
+          text?: string;
+          model?: string;
+          planId?: string;
+        };
         if (msg.type === 'ping') {
           safeSendJson(serverWs, { type: 'pong' });
+          return;
+        }
+        if (msg.type === 'set_planner_model' && msg.model) {
+          plannerModel = resolvePlannerModel(msg.model);
+          return;
+        }
+        if (msg.type === 'cancel_plan') {
+          if (msg.planId && activePlans.has(msg.planId)) {
+            activePlans.get(msg.planId)?.abort();
+            activePlans.delete(msg.planId);
+          } else {
+            for (const ctrl of activePlans.values()) {
+              ctrl.abort();
+            }
+            activePlans.clear();
+          }
           return;
         }
         if (msg.type === 'text' && msg.text && upstreamWs && upstreamReady) {
@@ -277,6 +476,10 @@ export async function handleLiveWebSocket(env: Env): Promise<Response> {
 
   serverWs.addEventListener('close', () => {
     browserClosed = true;
+    for (const ctrl of activePlans.values()) {
+      ctrl.abort();
+    }
+    activePlans.clear();
     try {
       upstreamWs?.close(1000, 'Client disconnected');
     } catch {
@@ -284,7 +487,6 @@ export async function handleLiveWebSocket(env: Env): Promise<Response> {
     }
   });
 
-  // Start Gemini Live connection immediately
   void connectUpstream(false).catch((err) => {
     safeSendJson(serverWs, {
       type: 'error',

@@ -2,6 +2,7 @@
  * Bidirectional Web Audio manager for Gemini Live API:
  * - Captures microphone via AudioWorklet -> 16 kHz Int16 PCM little-endian
  * - Plays incoming 24 kHz Int16 PCM chunks seamlessly via AnalyserNode
+ *   (uses native AudioContext sampleRate so Firefox/Safari/Chrome all resample cleanly)
  * - Supports instant barge-in interruption (flushes scheduled sources)
  * - Streams real-time audioLevel (0..1) for AvatarCanvas lip-sync
  */
@@ -32,8 +33,18 @@ export class LiveAudioManager {
   }
 
   async start(): Promise<void> {
-    // 1. Playback context (24 kHz matches Gemini Live native audio output)
-    this.playbackCtx = new AudioContext({ sampleRate: 24000 });
+    // 1. Capture microphone FIRST (prompts browser permission before opening WS)
+    this.mediaStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+
+    // 2. Playback context using native OS sample rate (Firefox-safe; createBuffer handles 24kHz)
+    this.playbackCtx = new AudioContext();
     if (this.playbackCtx.state === 'suspended') {
       await this.playbackCtx.resume();
     }
@@ -44,16 +55,7 @@ export class LiveAudioManager {
     this.analyserBuffer = new Uint8Array(new ArrayBuffer(this.analyser.fftSize));
     this.nextPlayTime = this.playbackCtx.currentTime;
 
-    // 2. Capture context + microphone
-    this.mediaStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
-
+    // 3. Capture context + AudioWorklet (downsamples any OS rate -> 16 kHz Int16 PCM)
     this.captureCtx = new AudioContext();
     if (this.captureCtx.state === 'suspended') {
       await this.captureCtx.resume();
@@ -72,7 +74,6 @@ export class LiveAudioManager {
       this.callbacks.onPcmChunk(pcm);
     };
 
-    // Route through zero-gain node so worklet processes without echoing mic to speakers
     const silentGain = this.captureCtx.createGain();
     silentGain.gain.value = 0;
     source.connect(this.workletNode);
@@ -92,6 +93,10 @@ export class LiveAudioManager {
   enqueuePcm24k(buffer: ArrayBuffer): void {
     if (!this.playbackCtx || !this.analyser) return;
     if (buffer.byteLength < 2) return;
+
+    if (this.playbackCtx.state === 'suspended') {
+      void this.playbackCtx.resume();
+    }
 
     const int16 = new Int16Array(buffer);
     const float32 = new Float32Array(int16.length);
