@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import { Send, MessageSquare, AudioLines } from 'lucide-react';
+import { Send, MessageSquare, AudioLines, Sparkles, Loader2 } from 'lucide-react';
 
 export interface TimelineMessage {
   id: string;
@@ -12,14 +12,22 @@ interface ChatPanelProps {
   messages: TimelineMessage[];
   sending: boolean;
   isLiveConnected: boolean;
+  incognito: boolean;
+  extractingMemories: boolean;
+  memoryToast: string | null;
   onSendMessage: (text: string) => void;
+  onSaveLearnings: () => void;
 }
 
 export function ChatPanel({
   messages,
   sending,
   isLiveConnected,
+  incognito,
+  extractingMemories,
+  memoryToast,
   onSendMessage,
+  onSaveLearnings,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState('');
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -38,21 +46,44 @@ export function ChatPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col rounded-2xl border border-slate-800 bg-slate-900/70">
-      <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-2.5">
         <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
           <MessageSquare className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
           <span>Conversación</span>
         </div>
-        <span className="text-[11px] text-slate-500">
-          {isLiveConnected ? 'Enviando a sesión Live' : 'Chat rápido · Flash-Lite'}
-        </span>
+
+        <div className="flex items-center gap-2">
+          {memoryToast && (
+            <span className="text-[11px] font-medium text-emerald-300" role="status">
+              {memoryToast}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={onSaveLearnings}
+            disabled={incognito || extractingMemories || messages.length === 0}
+            title={
+              incognito
+                ? 'Desactiva Modo Incógnito para guardar aprendizajes'
+                : 'Extraer y guardar recuerdos importantes de esta conversación'
+            }
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:border-cyan-500/40 hover:text-cyan-200 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {extractingMemories ? (
+              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+            ) : (
+              <Sparkles className="h-3 w-3 text-cyan-400" aria-hidden="true" />
+            )}
+            <span>Guardar aprendizajes</span>
+          </button>
+        </div>
       </div>
 
       <div className="flex-1 space-y-3 overflow-y-auto p-4">
         {messages.length === 0 ? (
           <div className="flex h-full min-h-28 flex-col items-center justify-center text-center text-xs text-slate-500">
-            <p>Pulsa &ldquo;Hablar en vivo&rdquo; para conversar por voz</p>
-            <p className="mt-1">o escribe un mensaje rápido abajo.</p>
+            <p>Pulsa &ldquo;Hablar en vivo&rdquo; para conversar de lo que quieras</p>
+            <p className="mt-1">o escribe abajo para chatear o armar un plan.</p>
           </div>
         ) : (
           messages.map((msg) => (
@@ -63,8 +94,8 @@ export function ChatPanel({
               <div
                 className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed ${
                   msg.role === 'user'
-                    ? 'bg-cyan-500/20 text-cyan-50 border border-cyan-500/30'
-                    : 'bg-slate-800/90 text-slate-100 border border-slate-700/60'
+                    ? 'border border-cyan-500/30 bg-cyan-500/20 text-cyan-50'
+                    : 'border border-slate-700/60 bg-slate-800/90 text-slate-100'
                 }`}
               >
                 {msg.source === 'voice' && (
@@ -94,7 +125,7 @@ export function ChatPanel({
             placeholder={
               isLiveConnected
                 ? 'Escribe un mensaje a la sesión en vivo...'
-                : 'Escribe al chat rápido (Flash-Lite)...'
+                : 'Cuéntame cómo va tu día o pide un plan...'
             }
             disabled={sending}
             className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none transition focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/20 disabled:opacity-50"

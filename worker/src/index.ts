@@ -8,7 +8,9 @@ import {
 } from './auth';
 import { handleChatRequest } from './chat';
 import { handleLiveWebSocket } from './live';
+import { extractAndSaveMemories, type ConversationTurn } from './memory';
 import { handlePlanSseRequest } from './planner';
+import { getStorage, normalizeCategory } from './storage';
 import type { Env } from './types';
 
 function getCorsHeaders(request: Request, env: Env): Record<string, string> {
@@ -22,12 +24,27 @@ function getCorsHeaders(request: Request, env: Env): Record<string, string> {
     return {
       'Access-Control-Allow-Origin': origin,
       'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization',
       Vary: 'Origin',
     };
   }
   return {};
+}
+
+async function requireSession(
+  request: Request,
+  env: Env,
+  corsHeaders: Record<string, string>,
+): Promise<Response | null> {
+  const token = extractTokenFromRequest(request);
+  if (!(await verifySessionToken(token, env))) {
+    return Response.json(
+      { detail: 'Sesión no autenticada. Ingresa tu clave personal.' },
+      { status: 401, headers: corsHeaders },
+    );
+  }
+  return null;
 }
 
 export default {
@@ -104,29 +121,128 @@ export default {
 
     // 3. Protected fast text chat (gemini-3.5-flash-lite)
     if (url.pathname === '/api/chat' && request.method === 'POST') {
-      const token = extractTokenFromRequest(request);
-      if (!(await verifySessionToken(token, env))) {
-        return Response.json(
-          { detail: 'Sesión no autenticada. Ingresa tu clave personal.' },
-          { status: 401, headers: corsHeaders },
-        );
-      }
+      const denied = await requireSession(request, env, corsHeaders);
+      if (denied) return denied;
       return handleChatRequest(request, env, corsHeaders);
     }
 
-    // 4. Protected structured planner SSE endpoint (gemini-4-neon / gemini-4-carbon)
+    // 4. Protected structured planner SSE endpoint (gemini-4-neon / gemini-4-carbon + Free fallback)
     if (url.pathname === '/api/plan' && request.method === 'POST') {
-      const token = extractTokenFromRequest(request);
-      if (!(await verifySessionToken(token, env))) {
-        return Response.json(
-          { detail: 'Sesión no autenticada. Ingresa tu clave personal.' },
-          { status: 401, headers: corsHeaders },
-        );
-      }
+      const denied = await requireSession(request, env, corsHeaders);
+      if (denied) return denied;
       return handlePlanSseRequest(request, env, corsHeaders);
     }
 
-    // 5. Protected Live WebSocket (reject BEFORE upgrading if unauthenticated)
+    // 5. Protected Plans persistence (Hito 3)
+    if (url.pathname === '/api/plans' && request.method === 'GET') {
+      const denied = await requireSession(request, env, corsHeaders);
+      if (denied) return denied;
+      const plans = await getStorage(env).listPlans(30);
+      return Response.json({ plans }, { headers: corsHeaders });
+    }
+
+    if (url.pathname.startsWith('/api/plans/') && request.method === 'DELETE') {
+      const denied = await requireSession(request, env, corsHeaders);
+      if (denied) return denied;
+      const planId = decodeURIComponent(url.pathname.slice('/api/plans/'.length));
+      const deleted = await getStorage(env).deletePlan(planId);
+      return Response.json({ deleted }, { status: deleted ? 200 : 404, headers: corsHeaders });
+    }
+
+    // 6. Protected Memory CRUD + Extractor (Hito 3)
+    if (url.pathname === '/api/memories' && request.method === 'GET') {
+      const denied = await requireSession(request, env, corsHeaders);
+      if (denied) return denied;
+      const memories = await getStorage(env).listMemories(100);
+      return Response.json({ memories }, { headers: corsHeaders });
+    }
+
+    if (url.pathname === '/api/memories' && request.method === 'POST') {
+      const denied = await requireSession(request, env, corsHeaders);
+      if (denied) return denied;
+      let body: { category?: string; content?: string };
+      try {
+        body = (await request.json()) as { category?: string; content?: string };
+      } catch {
+        return Response.json({ detail: 'JSON inválido.' }, { status: 400, headers: corsHeaders });
+      }
+      const content = String(body.content ?? '').trim();
+      if (content.length < 2) {
+        return Response.json(
+          { detail: 'El recuerdo no puede estar vacío.' },
+          { status: 400, headers: corsHeaders },
+        );
+      }
+      const created = await getStorage(env).createMemory(normalizeCategory(body.category), content);
+      return Response.json({ memory: created }, { status: 201, headers: corsHeaders });
+    }
+
+    if (url.pathname === '/api/memories/extract' && request.method === 'POST') {
+      const denied = await requireSession(request, env, corsHeaders);
+      if (denied) return denied;
+      let body: { messages?: ConversationTurn[]; incognito?: boolean };
+      try {
+        body = (await request.json()) as { messages?: ConversationTurn[]; incognito?: boolean };
+      } catch {
+        return Response.json({ detail: 'JSON inválido.' }, { status: 400, headers: corsHeaders });
+      }
+      if (body.incognito) {
+        return Response.json(
+          { saved: [], skippedReason: 'Modo Incógnito activo: no se guardan recuerdos.' },
+          { headers: corsHeaders },
+        );
+      }
+      try {
+        const result = await extractAndSaveMemories(body.messages ?? [], env);
+        return Response.json(result, { headers: corsHeaders });
+      } catch (err) {
+        return Response.json(
+          { detail: err instanceof Error ? err.message : 'Error al extraer recuerdos.' },
+          { status: 502, headers: corsHeaders },
+        );
+      }
+    }
+
+    if (url.pathname.startsWith('/api/memories/')) {
+      const denied = await requireSession(request, env, corsHeaders);
+      if (denied) return denied;
+      const memoryId = decodeURIComponent(url.pathname.slice('/api/memories/'.length));
+
+      if (request.method === 'PUT') {
+        let body: { category?: string; content?: string };
+        try {
+          body = (await request.json()) as { category?: string; content?: string };
+        } catch {
+          return Response.json({ detail: 'JSON inválido.' }, { status: 400, headers: corsHeaders });
+        }
+        const content = String(body.content ?? '').trim();
+        if (content.length < 2) {
+          return Response.json(
+            { detail: 'El recuerdo no puede estar vacío.' },
+            { status: 400, headers: corsHeaders },
+          );
+        }
+        const updated = await getStorage(env).updateMemory(
+          memoryId,
+          normalizeCategory(body.category),
+          content,
+        );
+        if (!updated) {
+          return Response.json(
+            { detail: 'Recuerdo no encontrado.' },
+            { status: 404, headers: corsHeaders },
+          );
+        }
+        return Response.json({ memory: updated }, { headers: corsHeaders });
+      }
+
+      if (request.method === 'DELETE') {
+        const deleted = await getStorage(env).deleteMemory(memoryId);
+        return Response.json({ deleted }, { status: deleted ? 200 : 404, headers: corsHeaders });
+      }
+    }
+
+    // 7. Protected Live WebSocket (reject BEFORE upgrading if unauthenticated)
     if (url.pathname === '/ws/live') {
       if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
         return new Response('Expected WebSocket upgrade', { status: 426 });
@@ -136,10 +252,11 @@ export default {
         return new Response('Unauthorized', { status: 401 });
       }
       const plannerParam = url.searchParams.get('planner');
-      return handleLiveWebSocket(env, plannerParam);
+      const incognito = url.searchParams.get('incognito') === '1';
+      return handleLiveWebSocket(env, plannerParam, incognito);
     }
 
-    // 6. Static frontend SPA (Vite build)
+    // 8. Static frontend SPA (Vite build)
     return env.ASSETS.fetch(request);
   },
 };

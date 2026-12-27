@@ -1,12 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { LogOut, AlertTriangle, Bot, FileText } from 'lucide-react';
+import { LogOut, AlertTriangle, Bot, FileText, EyeOff, Eye } from 'lucide-react';
 import {
   AuthStatus,
+  MemoryCategory,
+  MemoryRecord,
+  createMemory,
+  deleteMemory,
+  deleteSavedPlan,
+  extractMemories,
   fetchAuthStatus,
+  fetchMemories,
+  fetchSavedPlans,
   getLiveWebSocketUrl,
   logoutSession,
   sendFastChat,
   streamStructuredPlanRequest,
+  updateMemory,
 } from './lib/api';
 import { LiveAudioManager } from './lib/audio';
 import { AuthGate } from './components/AuthGate';
@@ -17,21 +26,22 @@ import {
   VoiceControls,
 } from './components/VoiceControls';
 import { ChatPanel, TimelineMessage } from './components/ChatPanel';
-import { ArtifactsPanel, PlanArtifact } from './components/ArtifactsPanel';
+import { ArtifactsPanel, PlanArtifact, RightPanelTab } from './components/ArtifactsPanel';
 
-const PLANS_STORAGE_KEY = 'avatar_hito2_plans';
 const TAB_STORAGE_KEY = 'avatar_mobile_tab';
+const RIGHT_TAB_STORAGE_KEY = 'avatar_right_tab';
+const INCOGNITO_STORAGE_KEY = 'avatar_incognito';
 
-function loadSavedPlans(): PlanArtifact[] {
+function formatShortDate(iso: string): string {
   try {
-    const raw = sessionStorage.getItem(PLANS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as PlanArtifact[];
-    return Array.isArray(parsed)
-      ? parsed.map((p) => (p.status === 'streaming' ? { ...p, status: 'done' } : p))
-      : [];
+    return new Date(iso).toLocaleString('es-CL', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
   } catch {
-    return [];
+    return iso;
   }
 }
 
@@ -54,32 +64,45 @@ export function App() {
   const [micLevel, setMicLevel] = useState(0);
   const [selectedModel, setSelectedModel] = useState<SelectedModel>('flash-lite');
 
-  // Chat, Plans & mobile tabs (reload-safe)
+  // Hito 3: Persistent Memories, Plans & Incognito Mode
+  const [incognito, setIncognito] = useState<boolean>(
+    () => sessionStorage.getItem(INCOGNITO_STORAGE_KEY) === '1',
+  );
+  const [memories, setMemories] = useState<MemoryRecord[]>([]);
+  const [extractingMemories, setExtractingMemories] = useState(false);
+  const [memoryToast, setMemoryToast] = useState<string | null>(null);
+
   const [messages, setMessages] = useState<TimelineMessage[]>([]);
   const [sendingChat, setSendingChat] = useState(false);
-  const [plans, setPlans] = useState<PlanArtifact[]>(loadSavedPlans);
-  const [activePlanId, setActivePlanId] = useState<string | null>(() => {
-    const saved = loadSavedPlans();
-    return saved.length > 0 ? saved[saved.length - 1].id : null;
-  });
-  const [mobileTab, setMobileTab] = useState<'assistant' | 'artifacts'>(() => {
-    const saved = sessionStorage.getItem(TAB_STORAGE_KEY);
-    return saved === 'artifacts' ? 'artifacts' : 'assistant';
-  });
+  const [plans, setPlans] = useState<PlanArtifact[]>([]);
+  const [activePlanId, setActivePlanId] = useState<string | null>(null);
+  const [rightTab, setRightTab] = useState<RightPanelTab>(() =>
+    sessionStorage.getItem(RIGHT_TAB_STORAGE_KEY) === 'memory' ? 'memory' : 'plans',
+  );
+  const [mobileTab, setMobileTab] = useState<'assistant' | 'artifacts'>(() =>
+    sessionStorage.getItem(TAB_STORAGE_KEY) === 'artifacts' ? 'artifacts' : 'assistant',
+  );
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<LiveAudioManager | null>(null);
   const pingIntervalRef = useRef<number | null>(null);
   const intentionalCloseRef = useRef(false);
   const restPlanAbortRef = useRef<AbortController | null>(null);
+  const messagesRef = useRef<TimelineMessage[]>([]);
+  const incognitoRef = useRef(incognito);
 
   useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  useEffect(() => {
+    incognitoRef.current = incognito;
     try {
-      sessionStorage.setItem(PLANS_STORAGE_KEY, JSON.stringify(plans.slice(-15)));
+      sessionStorage.setItem(INCOGNITO_STORAGE_KEY, incognito ? '1' : '0');
     } catch {
-      // ignore storage quota
+      // ignore
     }
-  }, [plans]);
+  }, [incognito]);
 
   useEffect(() => {
     try {
@@ -89,51 +112,126 @@ export function App() {
     }
   }, [mobileTab]);
 
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(RIGHT_TAB_STORAGE_KEY, rightTab);
+    } catch {
+      // ignore
+    }
+  }, [rightTab]);
+
+  const loadCloudData = useCallback(async () => {
+    const [mems, savedPlans] = await Promise.all([fetchMemories(), fetchSavedPlans()]);
+    setMemories(mems);
+    setPlans(
+      savedPlans.map((p) => ({
+        id: p.id,
+        title: p.title,
+        model: p.model,
+        markdown: p.markdown,
+        status: 'done',
+        createdAt: formatShortDate(p.created_at),
+      })),
+    );
+    if (savedPlans.length > 0) {
+      setActivePlanId((prev) => prev ?? savedPlans[0].id);
+    }
+  }, []);
+
   const loadAuthStatus = useCallback(async () => {
     setAuthLoading(true);
     try {
       const status = await fetchAuthStatus();
       setAuth(status);
+      if (status.authenticated) {
+        void loadCloudData();
+      }
     } catch {
       setAuth((prev) => ({ ...prev, authenticated: false }));
     } finally {
       setAuthLoading(false);
     }
-  }, []);
+  }, [loadCloudData]);
 
   useEffect(() => {
     void loadAuthStatus();
   }, [loadAuthStatus]);
 
-  const stopVoiceSession = useCallback(async () => {
-    intentionalCloseRef.current = true;
-    if (pingIntervalRef.current !== null) {
-      window.clearInterval(pingIntervalRef.current);
-      pingIntervalRef.current = null;
-    }
-    if (wsRef.current) {
-      try {
-        wsRef.current.close(1000, 'User ended session');
-      } catch {
-        // ignore
-      }
-      wsRef.current = null;
-    }
-    if (audioRef.current) {
-      await audioRef.current.stop();
-      audioRef.current = null;
-    }
-    setConnectionStatus('disconnected');
-    setStatusDetail(null);
-    setIsSpeaking(false);
-    setOutputAudioLevel(0);
-    setMicLevel(0);
-    setMuted(false);
+  const showMemoryToast = useCallback((text: string) => {
+    setMemoryToast(text);
+    window.setTimeout(() => {
+      setMemoryToast((prev) => (prev === text ? null : prev));
+    }, 4000);
   }, []);
+
+  const runMemoryExtraction = useCallback(
+    async (silentIfEmpty = false) => {
+      if (incognitoRef.current) return;
+      const turns = messagesRef.current.map((m) => ({ role: m.role, text: m.text }));
+      if (turns.length === 0) return;
+
+      setExtractingMemories(true);
+      try {
+        const result = await extractMemories(turns, false);
+        if (result.saved.length > 0) {
+          setMemories((prev) => [...result.saved, ...prev]);
+          showMemoryToast(
+            result.saved.length === 1
+              ? '1 recuerdo guardado'
+              : `${result.saved.length} recuerdos guardados`,
+          );
+        } else if (!silentIfEmpty) {
+          showMemoryToast('Sin nuevos recuerdos que agregar');
+        }
+      } catch (err) {
+        if (!silentIfEmpty) {
+          setErrorBanner(
+            err instanceof Error ? err.message : 'No se pudieron guardar los aprendizajes.',
+          );
+        }
+      } finally {
+        setExtractingMemories(false);
+      }
+    },
+    [showMemoryToast],
+  );
+
+  const stopVoiceSession = useCallback(
+    async (shouldExtract = false) => {
+      intentionalCloseRef.current = true;
+      if (pingIntervalRef.current !== null) {
+        window.clearInterval(pingIntervalRef.current);
+        pingIntervalRef.current = null;
+      }
+      if (wsRef.current) {
+        try {
+          wsRef.current.close(1000, 'User ended session');
+        } catch {
+          // ignore
+        }
+        wsRef.current = null;
+      }
+      if (audioRef.current) {
+        await audioRef.current.stop();
+        audioRef.current = null;
+      }
+      setConnectionStatus('disconnected');
+      setStatusDetail(null);
+      setIsSpeaking(false);
+      setOutputAudioLevel(0);
+      setMicLevel(0);
+      setMuted(false);
+
+      if (shouldExtract && !incognitoRef.current && messagesRef.current.length >= 2) {
+        void runMemoryExtraction(true);
+      }
+    },
+    [runMemoryExtraction],
+  );
 
   useEffect(() => {
     return () => {
-      void stopVoiceSession();
+      void stopVoiceSession(false);
       restPlanAbortRef.current?.abort();
     };
   }, [stopVoiceSession]);
@@ -184,13 +282,11 @@ export function App() {
           model: msg.model || 'gemini-4-neon',
           markdown: '',
           status: 'streaming',
-          createdAt: new Date().toLocaleTimeString('es-CL', {
-            hour: '2-digit',
-            minute: '2-digit',
-          }),
+          createdAt: formatShortDate(new Date().toISOString()),
         };
-        setPlans((prev) => [...prev, newPlan]);
+        setPlans((prev) => [newPlan, ...prev]);
         setActivePlanId(id);
+        setRightTab('plans');
       } else if (msg.type === 'plan_chunk' && msg.delta) {
         setPlans((prev) =>
           prev.map((p) => (p.id === id ? { ...p, markdown: p.markdown + msg.delta } : p)),
@@ -233,7 +329,6 @@ export function App() {
     setStatusDetail('Solicitando acceso al micrófono...');
 
     try {
-      // 1. Initialize mic & AudioWorklet FIRST (prevents WS race while user accepts mic popup)
       const audio = new LiveAudioManager({
         onPcmChunk: (pcmBuffer) => {
           const ws = wsRef.current;
@@ -248,10 +343,9 @@ export function App() {
       audioRef.current = audio;
       await audio.start();
 
-      // 2. Open WebSocket AFTER mic is ready and attach all listeners synchronously
       setStatusDetail('Conectando con Gemini Live...');
       const plannerChoice = selectedModel === 'carbon' ? 'carbon' : 'neon';
-      const ws = new WebSocket(getLiveWebSocketUrl(plannerChoice));
+      const ws = new WebSocket(getLiveWebSocketUrl(plannerChoice, incognitoRef.current));
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
@@ -276,9 +370,11 @@ export function App() {
             if (msg.status === 'ready') {
               setConnectionStatus('ready');
               setStatusDetail(
-                msg.resumed
-                  ? 'Sesión renovada sin cortes. Habla cuando quieras.'
-                  : 'Listo. Habla cuando quieras (puedes interrumpir o pedir planes complejos).',
+                incognitoRef.current
+                  ? 'Listo en Modo Incógnito (no se guardarán recuerdos).'
+                  : msg.resumed
+                    ? 'Sesión renovada sin cortes. Habla cuando quieras.'
+                    : 'Listo. Habla cuando quieras.',
               );
             } else if (msg.status === 'reconnecting') {
               setConnectionStatus('reconnecting');
@@ -317,7 +413,7 @@ export function App() {
           setErrorBanner('Tu sesión expiró. Vuelve a ingresar tu clave.');
           setAuth((prev) => ({ ...prev, authenticated: false }));
         }
-        void stopVoiceSession();
+        void stopVoiceSession(false);
       };
     } catch (err) {
       const message =
@@ -327,7 +423,7 @@ export function App() {
             ? err.message
             : 'No se pudo iniciar la sesión de voz.';
       setErrorBanner(message);
-      await stopVoiceSession();
+      await stopVoiceSession(false);
     }
   }, [appendOrUpdateVoiceTranscript, handlePlanEvent, selectedModel, stopVoiceSession]);
 
@@ -337,7 +433,7 @@ export function App() {
       connectionStatus === 'connecting' ||
       connectionStatus === 'reconnecting'
     ) {
-      void stopVoiceSession();
+      void stopVoiceSession(true);
     } else {
       void startVoiceSession();
     }
@@ -370,11 +466,34 @@ export function App() {
     setPlans((prev) => prev.map((p) => (p.id === planId ? { ...p, status: 'cancelled' } : p)));
   }, []);
 
+  const handleDeletePlan = useCallback(async (planId: string) => {
+    setPlans((prev) => prev.filter((p) => p.id !== planId));
+    setActivePlanId((prev) => (prev === planId ? null : prev));
+    await deleteSavedPlan(planId).catch(() => {});
+  }, []);
+
+  const handleAddMemory = useCallback(async (category: MemoryCategory, content: string) => {
+    const created = await createMemory(category, content);
+    setMemories((prev) => [created, ...prev]);
+  }, []);
+
+  const handleUpdateMemory = useCallback(
+    async (id: string, category: MemoryCategory, content: string) => {
+      const updated = await updateMemory(id, category, content);
+      setMemories((prev) => prev.map((m) => (m.id === id ? updated : m)));
+    },
+    [],
+  );
+
+  const handleDeleteMemory = useCallback(async (id: string) => {
+    await deleteMemory(id);
+    setMemories((prev) => prev.filter((m) => m.id !== id));
+  }, []);
+
   const handleSendMessage = useCallback(
     async (text: string) => {
       setErrorBanner(null);
 
-      // 1. If Live WebSocket is open, send text directly into the live session
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         setMessages((prev) => [
           ...prev,
@@ -384,9 +503,8 @@ export function App() {
         return;
       }
 
-      // 2. If Neon or Carbon is selected in text mode, stream a structured plan to ArtifactsPanel!
       if (selectedModel === 'neon' || selectedModel === 'carbon') {
-        const planId = `rest-plan-${Date.now()}`;
+        let activeId = `rest-plan-${Date.now()}`;
         const title = text.length > 58 ? `${text.slice(0, 55)}...` : text;
         setMessages((prev) => [
           ...prev,
@@ -398,37 +516,35 @@ export function App() {
             source: 'chat',
           },
         ]);
+        setRightTab('plans');
         setMobileTab('artifacts');
 
         restPlanAbortRef.current?.abort();
         const controller = new AbortController();
         restPlanAbortRef.current = controller;
 
-        handlePlanEvent({
-          type: 'plan_started',
-          planId,
-          title,
-          model: selectedModel === 'carbon' ? 'gemini-4-carbon' : 'gemini-4-neon',
-        });
-
         try {
           await streamStructuredPlanRequest(
-            { titulo: title, objetivo: text, model: selectedModel },
+            { titulo: title, objetivo: text, model: selectedModel, incognito: incognitoRef.current },
             (ev) => {
-              if (ev.type === 'plan_started') return; // already initialized with planId
-              handlePlanEvent({ ...ev, planId });
+              if (ev.type === 'plan_started') {
+                activeId = ev.planId || activeId;
+                handlePlanEvent({ ...ev, planId: activeId });
+              } else {
+                handlePlanEvent({ ...ev, planId: ev.planId || activeId });
+              }
             },
             controller.signal,
           );
         } catch (err) {
           if (err instanceof DOMException && err.name === 'AbortError') {
-            handlePlanEvent({ type: 'plan_cancelled', planId });
+            handlePlanEvent({ type: 'plan_cancelled', planId: activeId });
           } else if (err instanceof Error && err.message === 'UNAUTHORIZED') {
             setAuth((prev) => ({ ...prev, authenticated: false }));
           } else {
             handlePlanEvent({
               type: 'plan_error',
-              planId,
+              planId: activeId,
               message: err instanceof Error ? err.message : 'Error generando el plan.',
             });
           }
@@ -440,7 +556,6 @@ export function App() {
         return;
       }
 
-      // 3. Otherwise use stateless fast text chat (gemini-3.5-flash-lite)
       const userMsg: TimelineMessage = {
         id: `chat-u-${Date.now()}`,
         role: 'user',
@@ -456,7 +571,7 @@ export function App() {
           role: m.role,
           text: m.text,
         }));
-        const res = await sendFastChat(history);
+        const res = await sendFastChat(history, incognitoRef.current);
         setMessages((prev) => [
           ...prev,
           {
@@ -480,11 +595,13 @@ export function App() {
   );
 
   const handleLogout = useCallback(async () => {
-    await stopVoiceSession();
+    await stopVoiceSession(false);
     restPlanAbortRef.current?.abort();
     await logoutSession();
     setAuth((prev) => ({ ...prev, authenticated: false }));
     setMessages([]);
+    setPlans([]);
+    setMemories([]);
   }, [stopVoiceSession]);
 
   if (authLoading) {
@@ -513,7 +630,7 @@ export function App() {
   return (
     <div className="flex h-dvh flex-col bg-slate-950 text-slate-100">
       {/* Top Bar */}
-      <header className="flex shrink-0 items-center justify-between border-b border-slate-800/80 bg-slate-950/90 px-4 py-3 backdrop-blur">
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/90 px-4 py-3 backdrop-blur">
         <div className="flex items-center gap-2.5">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/30 bg-cyan-500/10 text-cyan-300">
             <Bot className="h-4 w-4" aria-hidden="true" />
@@ -523,19 +640,40 @@ export function App() {
               Avatar Personal
             </h1>
             <p className="text-[11px] text-slate-400">
-              Gemini Live · Flash-Lite · Neon / Carbon
+              Compañero · Voz Live · Memoria en la nube
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void handleLogout()}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-700 hover:text-white"
-        >
-          <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Bloquear</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={incognito}
+            onClick={() => setIncognito((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              incognito
+                ? 'border-violet-500/50 bg-violet-500/20 text-violet-200'
+                : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+            }`}
+          >
+            {incognito ? (
+              <EyeOff className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
+            ) : (
+              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline">{incognito ? 'Incógnito ON' : 'Incógnito'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-700 hover:text-white"
+          >
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Bloquear</span>
+          </button>
+        </div>
       </header>
 
       {/* Error banner */}
@@ -590,9 +728,7 @@ export function App() {
           }`}
         >
           <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>
-            Artefactos{plans.length > 0 ? ` (${plans.length})` : ''}
-          </span>
+          <span>Planes &amp; Memoria</span>
         </button>
       </div>
 
@@ -636,24 +772,36 @@ export function App() {
             messages={messages}
             sending={sendingChat}
             isLiveConnected={isLiveConnected}
+            incognito={incognito}
+            extractingMemories={extractingMemories}
+            memoryToast={memoryToast}
             onSendMessage={(text) => void handleSendMessage(text)}
+            onSaveLearnings={() => void runMemoryExtraction(false)}
           />
         </section>
 
-        {/* Right Column: Artifacts Panel */}
+        {/* Right Column: Artifacts & Memory Panel */}
         <div
           className={`min-h-0 lg:col-span-7 lg:block ${
             mobileTab === 'artifacts' ? 'block' : 'hidden'
           }`}
         >
           <ArtifactsPanel
+            activeTab={rightTab}
+            onChangeTab={setRightTab}
             plans={plans}
             activePlanId={activePlanId}
+            memories={memories}
+            incognito={incognito}
             liveModel={auth.live_model}
             chatModel={auth.chat_model}
             isLiveConnected={isLiveConnected}
             onSelectPlan={setActivePlanId}
             onCancelPlan={handleCancelPlan}
+            onDeletePlan={handleDeletePlan}
+            onAddMemory={handleAddMemory}
+            onUpdateMemory={handleUpdateMemory}
+            onDeleteMemory={handleDeleteMemory}
           />
         </div>
       </main>

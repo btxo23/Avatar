@@ -1,3 +1,4 @@
+import { getStorage } from './storage';
 import type { Env } from './types';
 
 export type PlannerModelId = 'gemini-4-neon' | 'gemini-4-carbon';
@@ -247,13 +248,20 @@ export async function handlePlanSseRequest(
   env: Env,
   corsHeaders: Record<string, string>,
 ): Promise<Response> {
-  let body: { titulo?: string; objetivo?: string; tipo?: string; model?: string };
+  let body: {
+    titulo?: string;
+    objetivo?: string;
+    tipo?: string;
+    model?: string;
+    incognito?: boolean;
+  };
   try {
     body = (await request.json()) as {
       titulo?: string;
       objetivo?: string;
       tipo?: string;
       model?: string;
+      incognito?: boolean;
     };
   } catch {
     return Response.json({ detail: 'JSON inválido.' }, { status: 400, headers: corsHeaders });
@@ -268,6 +276,8 @@ export async function handlePlanSseRequest(
   }
   const titulo = String(body.titulo ?? '').trim() || objetivo.slice(0, 60);
   const model = resolvePlannerModel(body.model);
+  const incognito = Boolean(body.incognito);
+  const planId = `plan-${crypto.randomUUID()}`;
 
   const encoder = new TextEncoder();
   const abortController = new AbortController();
@@ -278,26 +288,41 @@ export async function handlePlanSseRequest(
         controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
       };
 
-      sendEvent({ type: 'plan_started', title: titulo, model });
+      sendEvent({ type: 'plan_started', planId, title: titulo, model });
       try {
         const result = await streamStructuredPlan(
           { titulo, objetivo, tipo: body.tipo, model },
           env,
-          (delta) => sendEvent({ type: 'plan_chunk', delta }),
+          (delta) => sendEvent({ type: 'plan_chunk', planId, delta }),
           abortController.signal,
         );
+        if (!incognito && env.DB && result.markdown) {
+          try {
+            await getStorage(env).savePlan({
+              id: planId,
+              title: titulo,
+              model: result.effectiveModel,
+              markdown: result.markdown,
+              created_at: new Date().toISOString(),
+            });
+          } catch {
+            // non-fatal persistence error
+          }
+        }
         sendEvent({
           type: 'plan_complete',
+          planId,
           title: titulo,
           model: result.effectiveModel,
           markdown: result.markdown,
         });
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
-          sendEvent({ type: 'plan_cancelled' });
+          sendEvent({ type: 'plan_cancelled', planId });
         } else {
           sendEvent({
             type: 'plan_error',
+            planId,
             message: err instanceof Error ? err.message : 'Error generando plan.',
           });
         }

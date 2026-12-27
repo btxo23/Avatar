@@ -1,3 +1,5 @@
+import { formatMemoriesForPrompt } from './memory';
+import { getStorage } from './storage';
 import { CHAT_SYSTEM_INSTRUCTION, type Env } from './types';
 
 interface ChatMessage {
@@ -34,9 +36,9 @@ export async function handleChatRequest(
     );
   }
 
-  let body: { messages?: ChatMessage[] };
+  let body: { messages?: ChatMessage[]; incognito?: boolean };
   try {
-    body = (await request.json()) as { messages?: ChatMessage[] };
+    body = (await request.json()) as { messages?: ChatMessage[]; incognito?: boolean };
   } catch {
     return Response.json({ detail: 'JSON inválido.' }, { status: 400, headers: corsHeaders });
   }
@@ -49,12 +51,22 @@ export async function handleChatRequest(
     );
   }
 
+  let systemInstruction = CHAT_SYSTEM_INSTRUCTION;
+  if (!body.incognito && env.DB) {
+    try {
+      const memories = await getStorage(env).listMemories(35);
+      systemInstruction += formatMemoriesForPrompt(memories);
+    } catch {
+      // non-fatal if DB read fails
+    }
+  }
+
   const model = env.GEMINI_CHAT_MODEL || 'gemini-3.5-flash-lite';
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
 
   const payload = {
     systemInstruction: {
-      parts: [{ text: CHAT_SYSTEM_INSTRUCTION }],
+      parts: [{ text: systemInstruction }],
     },
     contents: messages.map((m) => ({
       role: m.role === 'model' ? 'model' : 'user',

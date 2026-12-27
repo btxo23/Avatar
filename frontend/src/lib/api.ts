@@ -5,6 +5,24 @@
 
 const API_BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '');
 
+export type MemoryCategory = 'personal' | 'emociones' | 'objetivos' | 'preferencias' | 'otro';
+
+export interface MemoryRecord {
+  id: string;
+  category: MemoryCategory;
+  content: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PersistedPlanRecord {
+  id: string;
+  title: string;
+  model: string;
+  markdown: string;
+  created_at: string;
+}
+
 export interface AuthStatus {
   authenticated: boolean;
   configured: boolean;
@@ -24,6 +42,7 @@ export interface ChatReply {
 
 export interface PlanSseEvent {
   type: 'plan_started' | 'plan_chunk' | 'plan_complete' | 'plan_cancelled' | 'plan_error';
+  planId?: string;
   title?: string;
   model?: string;
   delta?: string;
@@ -35,8 +54,15 @@ function apiUrl(path: string): string {
   return `${API_BASE}${path}`;
 }
 
-export function getLiveWebSocketUrl(plannerModel: 'neon' | 'carbon' = 'neon'): string {
-  const query = `?planner=${encodeURIComponent(plannerModel)}`;
+export function getLiveWebSocketUrl(
+  plannerModel: 'neon' | 'carbon' = 'neon',
+  incognito = false,
+): string {
+  const params = new URLSearchParams({
+    planner: plannerModel,
+    ...(incognito ? { incognito: '1' } : {}),
+  });
+  const query = `?${params.toString()}`;
   if (API_BASE) {
     const parsed = new URL(API_BASE);
     const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -82,12 +108,12 @@ export async function logoutSession(): Promise<void> {
   });
 }
 
-export async function sendFastChat(messages: ChatTurn[]): Promise<ChatReply> {
+export async function sendFastChat(messages: ChatTurn[], incognito = false): Promise<ChatReply> {
   const res = await fetch(apiUrl('/api/chat'), {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ messages }),
+    body: JSON.stringify({ messages, incognito }),
   });
   if (res.status === 401) {
     throw new Error('UNAUTHORIZED');
@@ -106,7 +132,7 @@ export async function sendFastChat(messages: ChatTurn[]): Promise<ChatReply> {
 }
 
 export async function streamStructuredPlanRequest(
-  params: { titulo?: string; objetivo: string; model: 'neon' | 'carbon' },
+  params: { titulo?: string; objetivo: string; model: 'neon' | 'carbon'; incognito?: boolean },
   onEvent: (event: PlanSseEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -161,4 +187,88 @@ export async function streamStructuredPlanRequest(
   } finally {
     reader.releaseLock();
   }
+}
+
+// --- Hito 3: Persistent Plans & Memories ---
+
+export async function fetchSavedPlans(): Promise<PersistedPlanRecord[]> {
+  const res = await fetch(apiUrl('/api/plans'), { credentials: 'include' });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { plans?: PersistedPlanRecord[] };
+  return data.plans ?? [];
+}
+
+export async function deleteSavedPlan(planId: string): Promise<void> {
+  await fetch(apiUrl(`/api/plans/${encodeURIComponent(planId)}`), {
+    method: 'DELETE',
+    credentials: 'include',
+  });
+}
+
+export async function fetchMemories(): Promise<MemoryRecord[]> {
+  const res = await fetch(apiUrl('/api/memories'), { credentials: 'include' });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { memories?: MemoryRecord[] };
+  return data.memories ?? [];
+}
+
+export async function createMemory(
+  category: MemoryCategory,
+  content: string,
+): Promise<MemoryRecord> {
+  const res = await fetch(apiUrl('/api/memories'), {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ category, content }),
+  });
+  if (!res.ok) {
+    throw new Error('No se pudo guardar el recuerdo.');
+  }
+  const data = (await res.json()) as { memory: MemoryRecord };
+  return data.memory;
+}
+
+export async function updateMemory(
+  id: string,
+  category: MemoryCategory,
+  content: string,
+): Promise<MemoryRecord> {
+  const res = await fetch(apiUrl(`/api/memories/${encodeURIComponent(id)}`), {
+    method: 'PUT',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ category, content }),
+  });
+  if (!res.ok) {
+    throw new Error('No se pudo actualizar el recuerdo.');
+  }
+  const data = (await res.json()) as { memory: MemoryRecord };
+  return data.memory;
+}
+
+export async function deleteMemory(id: string): Promise<void> {
+  const res = await fetch(apiUrl(`/api/memories/${encodeURIComponent(id)}`), {
+    method: 'DELETE',
+    credentials: 'include',
+  });
+  if (!res.ok) {
+    throw new Error('No se pudo eliminar el recuerdo.');
+  }
+}
+
+export async function extractMemories(
+  messages: ChatTurn[],
+  incognito = false,
+): Promise<{ saved: MemoryRecord[]; skippedReason?: string }> {
+  const res = await fetch(apiUrl('/api/memories/extract'), {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages, incognito }),
+  });
+  if (!res.ok) {
+    throw new Error('No se pudieron extraer recuerdos de la conversación.');
+  }
+  return res.json();
 }

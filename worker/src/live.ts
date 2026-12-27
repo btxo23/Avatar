@@ -1,4 +1,6 @@
+import { formatMemoriesForPrompt } from './memory';
 import { resolvePlannerModel, streamStructuredPlan, type PlannerModelId } from './planner';
+import { getStorage } from './storage';
 import { VOICE_SYSTEM_INSTRUCTION, type Env } from './types';
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
@@ -100,12 +102,23 @@ const LIVE_TOOLS = [
 export async function handleLiveWebSocket(
   env: Env,
   initialPlannerChoice?: string | null,
+  incognito = false,
 ): Promise<Response> {
   if (!env.GEMINI_API_KEY) {
     return Response.json(
       { detail: 'GEMINI_API_KEY no está configurada en el servidor.' },
       { status: 503 },
     );
+  }
+
+  let effectiveVoiceInstruction = VOICE_SYSTEM_INSTRUCTION;
+  if (!incognito && env.DB) {
+    try {
+      const memories = await getStorage(env).listMemories(35);
+      effectiveVoiceInstruction += formatMemoriesForPrompt(memories);
+    } catch {
+      // non-fatal
+    }
   }
 
   const pair = new WebSocketPair();
@@ -125,7 +138,7 @@ export async function handleLiveWebSocket(
   const activePlans = new Map<string, AbortController>();
 
   const runNonBlockingPlan = (call: LiveFunctionCall) => {
-    const planId = call.id || `plan-${Date.now()}`;
+    const planId = call.id || `plan-${crypto.randomUUID()}`;
     const args = call.args ?? {};
     const titulo = String(args.titulo ?? 'Plan estructurado').trim() || 'Plan estructurado';
     const objetivo = String(args.objetivo ?? titulo).trim();
@@ -160,6 +173,19 @@ export async function handleLiveWebSocket(
         );
 
         activePlans.delete(planId);
+        if (!incognito && env.DB && result.markdown) {
+          try {
+            await getStorage(env).savePlan({
+              id: planId,
+              title: titulo,
+              model: result.effectiveModel,
+              markdown: result.markdown,
+              created_at: new Date().toISOString(),
+            });
+          } catch {
+            // non-fatal
+          }
+        }
         if (!browserClosed) {
           safeSendJson(serverWs, {
             type: 'plan_complete',
@@ -261,7 +287,7 @@ export async function handleLiveWebSocket(
           },
         },
         systemInstruction: {
-          parts: [{ text: VOICE_SYSTEM_INSTRUCTION }],
+          parts: [{ text: effectiveVoiceInstruction }],
         },
         tools: LIVE_TOOLS,
         inputAudioTranscription: {},
