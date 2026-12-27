@@ -349,6 +349,59 @@ export default {
       }
     }
 
+    // 6b. Protected Multi-Avatar CRUD (Hito 4)
+    if (url.pathname === '/api/avatars' && request.method === 'GET') {
+      const denied = await requireSession(request, env, corsHeaders);
+      if (denied) return denied;
+      const avatars = await getStorage(env).listAvatars();
+      return Response.json({ avatars }, { headers: corsHeaders });
+    }
+
+    if (url.pathname === '/api/avatars' && request.method === 'POST') {
+      const denied = await requireSession(request, env, corsHeaders);
+      if (denied) return denied;
+      let body: Record<string, unknown>;
+      try {
+        body = (await request.json()) as Record<string, unknown>;
+      } catch {
+        return Response.json({ detail: 'JSON inválido.' }, { status: 400, headers: corsHeaders });
+      }
+      const created = await getStorage(env).createAvatar(body as unknown as Parameters<ReturnType<typeof getStorage>['createAvatar']>[0]);
+      return Response.json({ avatar: created }, { status: 201, headers: corsHeaders });
+    }
+
+    if (url.pathname.startsWith('/api/avatars/')) {
+      const denied = await requireSession(request, env, corsHeaders);
+      if (denied) return denied;
+      const rest = url.pathname.slice('/api/avatars/'.length);
+
+      if (rest.endsWith('/activate') && request.method === 'POST') {
+        const avatarId = decodeURIComponent(rest.slice(0, -'/activate'.length));
+        const ok = await getStorage(env).setActiveAvatar(avatarId);
+        return Response.json({ ok }, { status: ok ? 200 : 404, headers: corsHeaders });
+      }
+
+      const avatarId = decodeURIComponent(rest);
+      if (request.method === 'PUT') {
+        let body: Record<string, unknown>;
+        try {
+          body = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ detail: 'JSON inválido.' }, { status: 400, headers: corsHeaders });
+        }
+        const updated = await getStorage(env).updateAvatar(avatarId, body);
+        if (!updated) {
+          return Response.json({ detail: 'Avatar no encontrado.' }, { status: 404, headers: corsHeaders });
+        }
+        return Response.json({ avatar: updated }, { headers: corsHeaders });
+      }
+
+      if (request.method === 'DELETE') {
+        const deleted = await getStorage(env).deleteAvatar(avatarId);
+        return Response.json({ deleted }, { status: deleted ? 200 : 404, headers: corsHeaders });
+      }
+    }
+
     // 7. Protected Live WebSocket (reject BEFORE upgrading if unauthenticated)
     if (url.pathname === '/ws/live') {
       if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
@@ -361,7 +414,8 @@ export default {
       const plannerParam = url.searchParams.get('planner');
       const incognito = url.searchParams.get('incognito') === '1';
       const voiceParam = url.searchParams.get('voice');
-      return handleLiveWebSocket(env, plannerParam, incognito, voiceParam);
+      const avatarIdParam = url.searchParams.get('avatarId');
+      return handleLiveWebSocket(env, plannerParam, incognito, voiceParam, avatarIdParam);
     }
 
     // 8. Static frontend SPA (Vite build)

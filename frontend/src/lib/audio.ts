@@ -26,10 +26,15 @@ export class LiveAudioManager {
   private rafId: number | null = null;
   private muted = false;
   private isSpeaking = false;
+  private playbackRate = 1.0;
   private readonly callbacks: LiveAudioCallbacks;
 
   constructor(callbacks: LiveAudioCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  setPlaybackRate(rate: number): void {
+    this.playbackRate = Math.max(0.75, Math.min(1.4, rate || 1.0));
   }
 
   async start(): Promise<void> {
@@ -109,11 +114,12 @@ export class LiveAudioManager {
 
     const src = this.playbackCtx.createBufferSource();
     src.buffer = audioBuffer;
+    src.playbackRate.value = this.playbackRate;
     src.connect(this.analyser);
 
     const now = this.playbackCtx.currentTime;
     const startTime = Math.max(now + 0.01, this.nextPlayTime);
-    this.nextPlayTime = startTime + audioBuffer.duration;
+    this.nextPlayTime = startTime + audioBuffer.duration / this.playbackRate;
 
     this.activeSources.add(src);
     if (!this.isSpeaking) {

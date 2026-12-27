@@ -28,6 +28,32 @@ export interface PlanRecord {
   created_at: string;
 }
 
+export type AvatarType = 'svg' | 'image' | '3d-custom' | '3d-file';
+
+export interface AvatarPreset3D {
+  skinColor: string;
+  hairStyle: 'short' | 'long' | 'bun' | 'curly' | 'none';
+  hairColor: string;
+  eyeColor: string;
+  glasses: 'none' | 'round' | 'square';
+  shirtColor: string;
+  headphones: boolean;
+}
+
+export interface AvatarRecord {
+  id: string;
+  name: string;
+  avatar_type: AvatarType;
+  image_data: string | null;
+  mouth_config: { x: number; y: number; width: number; mode: 'jaw' | 'cartoon' } | null;
+  preset_3d: AvatarPreset3D | null;
+  voice_name: string;
+  voice_pitch: number;
+  personality: string;
+  is_active: boolean;
+  created_at: string;
+}
+
 export const VOICE_SYSTEM_INSTRUCTION = `Eres el asistente y compañero personal de voz del usuario.
 Personalidad y tono:
 - Idioma principal: español natural y cercano (entiendes y usas términos técnicos en inglés con fluidez).

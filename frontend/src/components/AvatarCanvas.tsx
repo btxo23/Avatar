@@ -1,6 +1,7 @@
 import { ChangeEvent, PointerEvent, useEffect, useRef, useState } from 'react';
 import { ImagePlus, RotateCcw, SlidersHorizontal, Check } from 'lucide-react';
-import type { AvatarMouthConfig } from '../lib/api';
+import type { AvatarMouthConfig, AvatarPreset3D, AvatarType } from '../lib/api';
+import { Avatar3DCanvas, DEFAULT_PRESET_3D } from './Avatar3DCanvas';
 
 export type AvatarState = 'idle' | 'listening' | 'speaking' | 'planning';
 export type AvatarEmotion = 'neutral' | 'happy' | 'focused' | 'curious';
@@ -16,8 +17,11 @@ export interface AvatarCanvasProps {
   state: AvatarState;
   audioLevel: number;
   emotion?: AvatarEmotion;
+  avatarType?: AvatarType;
   customImageUrl?: string | null;
   mouthConfig?: AvatarMouthConfig;
+  preset3d?: AvatarPreset3D | null;
+  modelBuffer?: ArrayBuffer | null;
   onUploadImage?: (compressedDataUrl: string) => void;
   onResetImage?: () => void;
   onChangeMouthConfig?: (config: AvatarMouthConfig) => void;
@@ -223,13 +227,18 @@ export function AvatarCanvas({
   state,
   audioLevel,
   emotion = 'neutral',
+  avatarType,
   customImageUrl = null,
   mouthConfig = DEFAULT_MOUTH_CONFIG,
+  preset3d = null,
+  modelBuffer = null,
   onUploadImage,
   onResetImage,
   onChangeMouthConfig,
   className = '',
 }: AvatarCanvasProps) {
+  const is3D = avatarType === '3d-custom' || avatarType === '3d-file';
+  const showPhoto = !is3D && Boolean(customImageUrl);
   const [blinking, setBlinking] = useState(false);
   const [calibrating, setCalibrating] = useState(false);
   const [previewPhase, setPreviewPhase] = useState(0);
@@ -359,7 +368,20 @@ export function AvatarCanvas({
           transform: customImageUrl && !calibrating ? `scale(${1 + clampedLevel * 0.03})` : undefined,
         }}
       >
-        {customImageUrl ? (
+        {is3D ? (
+          <div
+            className="relative h-44 w-44 overflow-hidden rounded-full border-[3px] bg-slate-950 sm:h-48 sm:w-48"
+            style={{ borderColor: palette.ring }}
+          >
+            <Avatar3DCanvas
+              mode={avatarType === '3d-file' ? '3d-file' : '3d-custom'}
+              preset3d={preset3d ?? DEFAULT_PRESET_3D}
+              modelBuffer={modelBuffer}
+              state={state}
+              audioLevel={clampedLevel}
+            />
+          </div>
+        ) : showPhoto ? (
           <div
             className="relative h-44 w-44 overflow-hidden rounded-full border-[3px] bg-slate-900 sm:h-48 sm:w-48"
             style={{ borderColor: palette.ring }}

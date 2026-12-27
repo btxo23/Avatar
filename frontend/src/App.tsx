@@ -1,15 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { LogOut, AlertTriangle, Bot, FileText, EyeOff, Eye, Calendar } from 'lucide-react';
+import { LogOut, AlertTriangle, Bot, FileText, EyeOff, Eye, Calendar, Users } from 'lucide-react';
 import {
   AuthStatus,
   AvatarMouthConfig,
+  AvatarRecord,
   MemoryCategory,
   MemoryRecord,
+  activateAvatar,
+  createAvatar,
   createMemory,
+  deleteAvatar,
   deleteMemory,
   deleteSavedPlan,
   extractMemories,
   fetchAuthStatus,
+  fetchAvatars,
   fetchMemories,
   fetchSavedPlans,
   fetchSettings,
@@ -18,9 +23,11 @@ import {
   saveSettings,
   sendFastChat,
   streamStructuredPlanRequest,
+  updateAvatar,
   updateMemory,
 } from './lib/api';
 import { LiveAudioManager } from './lib/audio';
+import { loadModelFile, saveModelFile } from './lib/modelStore';
 import {
   clearAccessToken,
   getAccessToken,
@@ -34,6 +41,7 @@ import {
   AvatarState,
   DEFAULT_MOUTH_CONFIG,
 } from './components/AvatarCanvas';
+import { AvatarStudioModal } from './components/AvatarStudioModal';
 import {
   ConnectionStatus,
   SelectedModel,
@@ -83,7 +91,12 @@ export function App() {
   const [micLevel, setMicLevel] = useState(0);
   const [selectedModel, setSelectedModel] = useState<SelectedModel>('flash-lite');
 
-  // Custom Avatar, Voice & Google Workspace state
+  // Custom Avatar, Multi-Speaker Studio, Voice & Google Workspace state
+  const [avatars, setAvatars] = useState<AvatarRecord[]>([]);
+  const [activeAvatarId, setActiveAvatarId] = useState<string | null>(null);
+  const [activeModelBuffer, setActiveModelBuffer] = useState<ArrayBuffer | null>(null);
+  const [showAvatarStudio, setShowAvatarStudio] = useState(false);
+
   const [customAvatarUrl, setCustomAvatarUrl] = useState<string | null>(null);
   const [avatarMouth, setAvatarMouth] = useState<AvatarMouthConfig>(DEFAULT_MOUTH_CONFIG);
   const [liveVoice, setLiveVoice] = useState<string>('Aoede');
@@ -124,6 +137,20 @@ export function App() {
   const messagesRef = useRef<TimelineMessage[]>([]);
   const incognitoRef = useRef(incognito);
 
+  const activeAvatar =
+    avatars.find((a) => a.id === activeAvatarId) ??
+    avatars.find((a) => a.is_active) ??
+    avatars[0] ??
+    null;
+
+  useEffect(() => {
+    if (activeAvatar?.avatar_type === '3d-file') {
+      void loadModelFile(activeAvatar.id).then((buf) => setActiveModelBuffer(buf));
+    } else {
+      setActiveModelBuffer(null);
+    }
+  }, [activeAvatar?.id, activeAvatar?.avatar_type]);
+
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
@@ -154,18 +181,24 @@ export function App() {
   }, [rightTab]);
 
   const loadCloudData = useCallback(async () => {
-    const [mems, savedPlans, settings] = await Promise.all([
+    const [mems, savedPlans, settings, savedAvatars] = await Promise.all([
       fetchMemories(),
       fetchSavedPlans(),
       fetchSettings(),
+      fetchAvatars(),
     ]);
     setMemories(mems);
+    setAvatars(savedAvatars);
+    const current = savedAvatars.find((a) => a.is_active) ?? savedAvatars[0] ?? null;
+    if (current) {
+      setActiveAvatarId(current.id);
+      setLiveVoice(current.voice_name);
+    } else if (settings.live_voice) {
+      setLiveVoice(settings.live_voice);
+    }
     setCustomAvatarUrl(settings.avatar_image);
     if (settings.avatar_mouth) {
       setAvatarMouth(settings.avatar_mouth);
-    }
-    if (settings.live_voice) {
-      setLiveVoice(settings.live_voice);
     }
     if (settings.google_client_id) {
       setGoogleClientId(settings.google_client_id);
@@ -387,12 +420,16 @@ export function App() {
         onMicLevel: (level) => setMicLevel(level),
         onSpeakingChange: (speaking) => setIsSpeaking(speaking),
       });
+      audio.setPlaybackRate(activeAvatar?.voice_pitch ?? 1.0);
       audioRef.current = audio;
       await audio.start();
 
       setStatusDetail('Conectando con Gemini Live...');
       const plannerChoice = selectedModel === 'carbon' ? 'carbon' : 'neon';
-      const ws = new WebSocket(getLiveWebSocketUrl(plannerChoice, incognitoRef.current, liveVoice));
+      const voiceToUse = activeAvatar?.voice_name || liveVoice;
+      const ws = new WebSocket(
+        getLiveWebSocketUrl(plannerChoice, incognitoRef.current, voiceToUse, activeAvatar?.id),
+      );
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
@@ -421,7 +458,7 @@ export function App() {
                   ? 'Listo en Modo Incógnito (no se guardarán recuerdos).'
                   : msg.resumed
                     ? 'Sesión renovada sin cortes. Habla cuando quieras.'
-                    : 'Listo. Habla cuando quieras.',
+                    : `Listo${activeAvatar ? ` · Hablando con ${activeAvatar.name}` : ''}. Habla cuando quieras.`,
               );
             } else if (msg.status === 'reconnecting') {
               setConnectionStatus('reconnecting');
@@ -440,6 +477,20 @@ export function App() {
             msg.type === 'plan_error'
           ) {
             handlePlanEvent(msg);
+          } else if (msg.type === 'switch_avatar' && msg.avatarId) {
+            const nextId = String(msg.avatarId);
+            setActiveAvatarId(nextId);
+            setAvatars((prev) => prev.map((a) => ({ ...a, is_active: a.id === nextId })));
+            showMemoryToast(`Cambiando a ${msg.name || 'nuevo avatar'}...`);
+            // Reconnect cleanly after brief beat so the new avatar's voice & persona take over
+            window.setTimeout(() => {
+              void stopVoiceSession(false).then(() => {
+                window.setTimeout(() => {
+                  const btn = document.getElementById('voice-reconnect-trigger');
+                  btn?.click();
+                }, 250);
+              });
+            }, 900);
           } else if (msg.type === 'workspace_action') {
             setPendingWorkspaceAction({
               actionId: String(msg.actionId || ''),
@@ -478,7 +529,15 @@ export function App() {
       setErrorBanner(message);
       await stopVoiceSession(false);
     }
-  }, [appendOrUpdateVoiceTranscript, handlePlanEvent, liveVoice, selectedModel, stopVoiceSession]);
+  }, [
+    activeAvatar,
+    appendOrUpdateVoiceTranscript,
+    handlePlanEvent,
+    liveVoice,
+    selectedModel,
+    showMemoryToast,
+    stopVoiceSession,
+  ]);
 
   const handleSelectVoice = useCallback((voice: string) => {
     setLiveVoice(voice);
@@ -710,6 +769,59 @@ export function App() {
     [pendingWorkspaceAction, showMemoryToast],
   );
 
+  const handleSaveAvatar = useCallback(
+    async (
+      existingId: string | null,
+      payload: Partial<AvatarRecord> & { name: string },
+      pendingGlbBuffer?: ArrayBuffer | null,
+    ) => {
+      let saved: AvatarRecord;
+      if (existingId) {
+        saved = await updateAvatar(existingId, payload);
+        await activateAvatar(saved.id);
+        setAvatars((prev) =>
+          prev.map((a) =>
+            a.id === saved.id ? { ...saved, is_active: true } : { ...a, is_active: false },
+          ),
+        );
+      } else {
+        saved = await createAvatar({ ...payload, is_active: true });
+        setAvatars((prev) => [
+          ...prev.map((a) => ({ ...a, is_active: false })),
+          { ...saved, is_active: true },
+        ]);
+      }
+      if (pendingGlbBuffer) {
+        await saveModelFile(saved.id, pendingGlbBuffer);
+        setActiveModelBuffer(pendingGlbBuffer);
+      }
+      setActiveAvatarId(saved.id);
+      setLiveVoice(saved.voice_name);
+    },
+    [],
+  );
+
+  const handleActivateAvatar = useCallback(async (id: string) => {
+    setActiveAvatarId(id);
+    setAvatars((prev) => {
+      const target = prev.find((a) => a.id === id);
+      if (target) setLiveVoice(target.voice_name);
+      return prev.map((a) => ({ ...a, is_active: a.id === id }));
+    });
+    await activateAvatar(id).catch(() => {});
+  }, []);
+
+  const handleDeleteAvatar = useCallback(async (id: string) => {
+    await deleteAvatar(id);
+    setAvatars((prev) => {
+      const next = prev.filter((a) => a.id !== id);
+      if (activeAvatarId === id) {
+        setActiveAvatarId(next[0]?.id ?? null);
+      }
+      return next;
+    });
+  }, [activeAvatarId]);
+
   const handleLogout = useCallback(async () => {
     await stopVoiceSession(false);
     restPlanAbortRef.current?.abort();
@@ -875,11 +987,55 @@ export function App() {
           }`}
         >
           <div className="shrink-0 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+            {/* Hidden trigger used by voice-driven switch_avatar to reconnect cleanly */}
+            <button
+              id="voice-reconnect-trigger"
+              type="button"
+              onClick={() => void startVoiceSession()}
+              className="hidden"
+              aria-hidden="true"
+            />
+
+            {/* Quick Speaker / Avatar Switcher Strip */}
+            <div className="mb-3 flex items-center justify-between gap-1.5 overflow-x-auto pb-1">
+              <div className="flex items-center gap-1.5">
+                {avatars.map((av, idx) => {
+                  const isAct = activeAvatar?.id === av.id;
+                  return (
+                    <button
+                      key={av.id}
+                      type="button"
+                      onClick={() => void handleActivateAvatar(av.id)}
+                      className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                        isAct
+                          ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-200'
+                          : 'border-slate-800 bg-slate-950/70 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                      }`}
+                    >
+                      <span className="font-mono text-[10px] opacity-70">#{idx + 1}</span>
+                      <span className="max-w-24 truncate">{av.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAvatarStudio(true)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-0.5 text-[11px] font-medium text-cyan-200 transition hover:bg-cyan-500/20"
+              >
+                <Users className="h-3 w-3" aria-hidden="true" />
+                <span>Estudio 3D / Avatares</span>
+              </button>
+            </div>
+
             <AvatarCanvas
               state={avatarState}
               audioLevel={avatarAudioLevel}
-              customImageUrl={customAvatarUrl}
-              mouthConfig={avatarMouth}
+              avatarType={activeAvatar ? activeAvatar.avatar_type : customAvatarUrl ? 'image' : 'svg'}
+              customImageUrl={activeAvatar ? activeAvatar.image_data : customAvatarUrl}
+              mouthConfig={activeAvatar?.mouth_config ?? avatarMouth}
+              preset3d={activeAvatar?.preset_3d ?? null}
+              modelBuffer={activeModelBuffer}
               onUploadImage={(dataUrl) => void handleUploadAvatar(dataUrl)}
               onResetImage={() => void handleResetAvatar()}
               onChangeMouthConfig={handleChangeMouthConfig}
@@ -898,7 +1054,7 @@ export function App() {
                 connectionStatus={connectionStatus}
                 muted={muted}
                 selectedModel={selectedModel}
-                liveVoice={liveVoice}
+                liveVoice={activeAvatar?.voice_name || liveVoice}
                 statusDetail={statusDetail}
                 onToggleVoice={handleToggleVoice}
                 onToggleMute={handleToggleMute}
@@ -945,6 +1101,17 @@ export function App() {
           />
         </div>
       </main>
+
+      {showAvatarStudio && (
+        <AvatarStudioModal
+          avatars={avatars}
+          activeAvatarId={activeAvatar?.id ?? null}
+          onSaveAvatar={handleSaveAvatar}
+          onActivateAvatar={handleActivateAvatar}
+          onDeleteAvatar={handleDeleteAvatar}
+          onClose={() => setShowAvatarStudio(false)}
+        />
+      )}
 
       {showWorkspaceConnect && (
         <WorkspaceConnectModal

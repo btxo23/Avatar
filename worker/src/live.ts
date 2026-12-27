@@ -130,15 +130,25 @@ const LIVE_TOOLS = [
           required: ['titulo'],
         },
       },
+      {
+        name: 'cambiar_avatar',
+        description:
+          'Cambia el avatar/orador activo cuando el usuario pide hablar con otro avatar por nombre o número (ej. "avatar 2", "Mateo").',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            objetivo: {
+              type: 'STRING',
+              description: 'Nombre o número del avatar solicitado (ej. "2", "Avatar 2", "Mateo")',
+            },
+          },
+          required: ['objetivo'],
+        },
+      },
     ],
   },
 ];
 
-/**
- * Bidirectional WebSocket bridge between the browser and Gemini Live API (gemini-live-1).
- * Hito 2: adds non-blocking background delegation to gemini-4-neon / gemini-4-carbon
- * with live Markdown streaming, WHEN_IDLE tool responses, and instant cancellation.
- */
 const ALLOWED_LIVE_VOICES = new Set([
   'Aoede',
   'Kore',
@@ -155,6 +165,7 @@ export async function handleLiveWebSocket(
   initialPlannerChoice?: string | null,
   incognito = false,
   voiceChoice?: string | null,
+  avatarId?: string | null,
 ): Promise<Response> {
   if (!env.GEMINI_API_KEY) {
     return Response.json(
@@ -170,14 +181,39 @@ export async function handleLiveWebSocket(
   });
   let effectiveVoiceInstruction = `${VOICE_SYSTEM_INSTRUCTION}\n\nFecha y hora actual en Chile (America/Santiago): ${chileNow}.`;
   let savedVoice: string | null = null;
+  let allAvatars: import('./types').AvatarRecord[] = [];
+
   if (env.DB) {
     try {
       const storage = getStorage(env);
+      allAvatars = await storage.listAvatars();
+      const activeAvatar =
+        (avatarId ? allAvatars.find((a) => a.id === avatarId) : null) ??
+        allAvatars.find((a) => a.is_active) ??
+        allAvatars[0] ??
+        null;
+
+      if (activeAvatar) {
+        savedVoice = activeAvatar.voice_name;
+        effectiveVoiceInstruction += `\n\nTu identidad de orador actual: te llamas "${activeAvatar.name}".`;
+        if (activeAvatar.personality) {
+          effectiveVoiceInstruction += ` Personalidad adicional: ${activeAvatar.personality}`;
+        }
+      } else {
+        savedVoice = await storage.getSetting('live_voice');
+      }
+
+      if (allAvatars.length > 1) {
+        const roster = allAvatars
+          .map((a, idx) => `#${idx + 1} ${a.name} (voz ${a.voice_name})`)
+          .join(', ');
+        effectiveVoiceInstruction += `\nOradores disponibles si el usuario pide cambiar de avatar (usa cambiar_avatar): ${roster}.`;
+      }
+
       if (!incognito) {
         const memories = await storage.listMemories(35);
         effectiveVoiceInstruction += formatMemoriesForPrompt(memories);
       }
-      savedVoice = await storage.getSetting('live_voice');
     } catch {
       // non-fatal
     }
@@ -413,6 +449,58 @@ export async function handleLiveWebSocket(
           for (const call of msg.toolCall.functionCalls) {
             if (call.name === 'generar_plan_estructurado') {
               runNonBlockingPlan(call);
+            } else if (call.name === 'cambiar_avatar') {
+              const targetRaw = String(call.args?.objetivo ?? '').toLowerCase().trim();
+              const numMatch = targetRaw.match(/(\d+)/);
+              let found = null;
+              if (numMatch) {
+                const idx = Number.parseInt(numMatch[1], 10) - 1;
+                if (idx >= 0 && idx < allAvatars.length) {
+                  found = allAvatars[idx];
+                }
+              }
+              if (!found && targetRaw) {
+                found =
+                  allAvatars.find((a) => a.name.toLowerCase().includes(targetRaw)) ??
+                  allAvatars.find((a) => targetRaw.includes(a.name.toLowerCase())) ??
+                  null;
+              }
+              if (found) {
+                if (env.DB) {
+                  await getStorage(env).setActiveAvatar(found.id).catch(() => {});
+                }
+                safeSendJson(serverWs, {
+                  type: 'switch_avatar',
+                  avatarId: found.id,
+                  name: found.name,
+                });
+                safeSendJson(ws, {
+                  toolResponse: {
+                    functionResponses: [
+                      {
+                        id: call.id,
+                        name: call.name,
+                        response: { status: 'ok', nuevo_avatar: found.name },
+                      },
+                    ],
+                  },
+                });
+              } else {
+                safeSendJson(ws, {
+                  toolResponse: {
+                    functionResponses: [
+                      {
+                        id: call.id,
+                        name: call.name,
+                        response: {
+                          status: 'not_found',
+                          disponibles: allAvatars.map((a, i) => `#${i + 1} ${a.name}`),
+                        },
+                      },
+                    ],
+                  },
+                });
+              }
             } else if (
               call.name === 'agendar_evento_calendar' ||
               call.name === 'preparar_correo_gmail' ||

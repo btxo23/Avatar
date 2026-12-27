@@ -58,11 +58,13 @@ export function getLiveWebSocketUrl(
   plannerModel: 'neon' | 'carbon' = 'neon',
   incognito = false,
   voice = 'Aoede',
+  avatarId?: string | null,
 ): string {
   const params = new URLSearchParams({
     planner: plannerModel,
     voice,
     ...(incognito ? { incognito: '1' } : {}),
+    ...(avatarId ? { avatarId } : {}),
   });
   const query = `?${params.toString()}`;
   if (API_BASE) {
@@ -321,4 +323,82 @@ export async function saveSettings(
     }
     throw new Error(detail);
   }
+}
+
+// --- Multi-Avatar / Speaker Profiles ---
+
+export type AvatarType = 'svg' | 'image' | '3d-custom' | '3d-file';
+
+export interface AvatarPreset3D {
+  skinColor: string;
+  hairStyle: 'short' | 'long' | 'bun' | 'curly' | 'none';
+  hairColor: string;
+  eyeColor: string;
+  glasses: 'none' | 'round' | 'square';
+  shirtColor: string;
+  headphones: boolean;
+}
+
+export interface AvatarRecord {
+  id: string;
+  name: string;
+  avatar_type: AvatarType;
+  image_data: string | null;
+  mouth_config: AvatarMouthConfig | null;
+  preset_3d: AvatarPreset3D | null;
+  voice_name: string;
+  voice_pitch: number;
+  personality: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export async function fetchAvatars(): Promise<AvatarRecord[]> {
+  const res = await fetch(apiUrl('/api/avatars'), { credentials: 'include' });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { avatars?: AvatarRecord[] };
+  return data.avatars ?? [];
+}
+
+export async function createAvatar(
+  payload: Partial<AvatarRecord> & { name: string },
+): Promise<AvatarRecord> {
+  const res = await fetch(apiUrl('/api/avatars'), {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('No se pudo crear el avatar.');
+  const data = (await res.json()) as { avatar: AvatarRecord };
+  return data.avatar;
+}
+
+export async function updateAvatar(
+  id: string,
+  patch: Partial<AvatarRecord>,
+): Promise<AvatarRecord> {
+  const res = await fetch(apiUrl(`/api/avatars/${encodeURIComponent(id)}`), {
+    method: 'PUT',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw new Error('No se pudo actualizar el avatar.');
+  const data = (await res.json()) as { avatar: AvatarRecord };
+  return data.avatar;
+}
+
+export async function activateAvatar(id: string): Promise<void> {
+  await fetch(apiUrl(`/api/avatars/${encodeURIComponent(id)}/activate`), {
+    method: 'POST',
+    credentials: 'include',
+  });
+}
+
+export async function deleteAvatar(id: string): Promise<void> {
+  await fetch(apiUrl(`/api/avatars/${encodeURIComponent(id)}`), {
+    method: 'DELETE',
+    credentials: 'include',
+  });
 }
