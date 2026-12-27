@@ -32,6 +32,9 @@ declare global {
 }
 
 export const SCOPES: string[] = [
+  'openid',
+  'email',
+  'profile',
   'https://www.googleapis.com/auth/calendar.events',
   'https://www.googleapis.com/auth/gmail.send',
   'https://www.googleapis.com/auth/tasks',

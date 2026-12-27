@@ -3,15 +3,25 @@ import {
   buildSetCookieHeader,
   createSessionToken,
   extractTokenFromRequest,
+  getSessionUser,
   verifyAccessKey,
-  verifySessionToken,
 } from './auth';
 import { handleChatRequest } from './chat';
 import { handleLiveWebSocket } from './live';
 import { extractAndSaveMemories, type ConversationTurn } from './memory';
 import { handlePlanSseRequest } from './planner';
 import { getStorage, normalizeCategory } from './storage';
-import type { Env } from './types';
+import type { Env, SessionUser } from './types';
+
+const GOOGLE_OAUTH_SCOPES = [
+  'openid',
+  'email',
+  'profile',
+  'https://www.googleapis.com/auth/calendar.events',
+  'https://www.googleapis.com/auth/gmail.compose',
+  'https://www.googleapis.com/auth/gmail.send',
+  'https://www.googleapis.com/auth/tasks',
+].join(' ');
 
 function getCorsHeaders(request: Request, env: Env): Record<string, string> {
   const origin = request.headers.get('origin');
@@ -32,15 +42,44 @@ function getCorsHeaders(request: Request, env: Env): Record<string, string> {
   return {};
 }
 
+async function resolveGoogleClientId(env: Env): Promise<string | null> {
+  if (env.GOOGLE_CLIENT_ID?.trim()) return env.GOOGLE_CLIENT_ID.trim();
+  if (env.DB) {
+    try {
+      const saved = await getStorage(env, 'owner').getGlobalSetting('google_client_id');
+      if (saved?.trim()) return saved.trim();
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
+function resolveUserIdForEmail(email: string, sub: string, env: Env): string {
+  const ownerEmail = (env.OWNER_EMAIL || 'vicenterojasgatica@gmail.com').trim().toLowerCase();
+  if (email.trim().toLowerCase() === ownerEmail) {
+    return 'owner';
+  }
+  return `g-${sub}`;
+}
+
+async function authenticateRequest(
+  request: Request,
+  env: Env,
+): Promise<SessionUser | null> {
+  const token = extractTokenFromRequest(request);
+  return getSessionUser(token, env);
+}
+
 async function requireSession(
   request: Request,
   env: Env,
   corsHeaders: Record<string, string>,
 ): Promise<Response | null> {
-  const token = extractTokenFromRequest(request);
-  if (!(await verifySessionToken(token, env))) {
+  const user = await authenticateRequest(request, env);
+  if (!user) {
     return Response.json(
-      { detail: 'Sesión no autenticada. Ingresa tu clave personal.' },
+      { detail: 'Sesión no autenticada. Inicia sesión con Google o tu clave personal.' },
       { status: 401, headers: corsHeaders },
     );
   }
@@ -63,12 +102,36 @@ export default {
 
     // 2. Auth endpoints
     if (url.pathname === '/api/auth/status' && request.method === 'GET') {
-      const token = extractTokenFromRequest(request);
-      const authenticated = await verifySessionToken(token, env);
+      const sessionUser = await authenticateRequest(request, env);
+      const googleClientId = await resolveGoogleClientId(env);
+      const googleOauthEnabled = Boolean(googleClientId && env.GOOGLE_CLIENT_SECRET);
+      let workspaceConnected = false;
+
+      if (sessionUser && env.DB) {
+        try {
+          const u = await getStorage(env, sessionUser.uid).getUser(sessionUser.uid);
+          if (u) {
+            const hasRefresh = Boolean(u.google_refresh_token && env.GOOGLE_CLIENT_SECRET);
+            const hasValidAccess = Boolean(
+              u.google_access_token &&
+                u.google_token_expires_at &&
+                u.google_token_expires_at > Date.now() + 30_000,
+            );
+            workspaceConnected = hasRefresh || hasValidAccess;
+          }
+        } catch {
+          // non-fatal
+        }
+      }
+
       return Response.json(
         {
-          authenticated,
-          configured: Boolean(env.APP_ACCESS_KEY),
+          authenticated: Boolean(sessionUser),
+          configured: Boolean(env.APP_ACCESS_KEY || googleClientId),
+          google_client_id: googleClientId,
+          google_oauth_enabled: googleOauthEnabled,
+          workspace_connected: workspaceConnected,
+          user: sessionUser,
           live_model: env.GEMINI_LIVE_MODEL || 'gemini-live-1',
           chat_model: env.GEMINI_CHAT_MODEL || 'gemini-3.5-flash-lite',
         },
@@ -95,7 +158,7 @@ export default {
           { status: 401, headers: corsHeaders },
         );
       }
-      const token = await createSessionToken(env);
+      const token = await createSessionToken(env, { uid: 'owner', name: 'Propietario' });
       return Response.json(
         { authenticated: true },
         {
@@ -105,6 +168,254 @@ export default {
           },
         },
       );
+    }
+
+    // 2b. Full OAuth 2.0 Authorization Code flow (login + permanent offline refresh_token for Workspace)
+    if (url.pathname === '/api/auth/google/start' && request.method === 'GET') {
+      const clientId = await resolveGoogleClientId(env);
+      if (!clientId || !env.GOOGLE_CLIENT_SECRET) {
+        return Response.redirect(`${url.origin}/?auth_error=google_secret_missing`, 302);
+      }
+      const redirectUri = `${url.origin}/api/auth/google/callback`;
+      const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+      authUrl.searchParams.set('client_id', clientId);
+      authUrl.searchParams.set('redirect_uri', redirectUri);
+      authUrl.searchParams.set('response_type', 'code');
+      authUrl.searchParams.set('scope', GOOGLE_OAUTH_SCOPES);
+      authUrl.searchParams.set('access_type', 'offline');
+      authUrl.searchParams.set('include_granted_scopes', 'true');
+      authUrl.searchParams.set('prompt', 'consent select_account');
+      return Response.redirect(authUrl.toString(), 302);
+    }
+
+    if (url.pathname === '/api/auth/google/callback' && request.method === 'GET') {
+      const code = url.searchParams.get('code');
+      const errParam = url.searchParams.get('error');
+      if (errParam || !code) {
+        return Response.redirect(
+          `${url.origin}/?auth_error=${encodeURIComponent(errParam || 'cancelled')}`,
+          302,
+        );
+      }
+      const clientId = await resolveGoogleClientId(env);
+      if (!clientId || !env.GOOGLE_CLIENT_SECRET) {
+        return Response.redirect(`${url.origin}/?auth_error=google_secret_missing`, 302);
+      }
+
+      const redirectUri = `${url.origin}/api/auth/google/callback`;
+      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          code,
+          client_id: clientId,
+          client_secret: env.GOOGLE_CLIENT_SECRET,
+          redirect_uri: redirectUri,
+          grant_type: 'authorization_code',
+        }),
+      });
+      if (!tokenRes.ok) {
+        return Response.redirect(`${url.origin}/?auth_error=token_exchange_failed`, 302);
+      }
+      const tokenData = (await tokenRes.json()) as {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+      };
+      if (!tokenData.access_token) {
+        return Response.redirect(`${url.origin}/?auth_error=no_access_token`, 302);
+      }
+
+      const profileRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${tokenData.access_token}` },
+      });
+      if (!profileRes.ok) {
+        return Response.redirect(`${url.origin}/?auth_error=userinfo_failed`, 302);
+      }
+      const profile = (await profileRes.json()) as {
+        sub?: string;
+        email?: string;
+        name?: string;
+        picture?: string;
+      };
+      if (!profile.sub || !profile.email) {
+        return Response.redirect(`${url.origin}/?auth_error=invalid_profile`, 302);
+      }
+
+      const uid = resolveUserIdForEmail(profile.email, profile.sub, env);
+      const expiresAt = Date.now() + Math.max(300, Number(tokenData.expires_in || 3600)) * 1000;
+
+      if (env.DB) {
+        await getStorage(env, uid).upsertUser({
+          id: uid,
+          email: profile.email,
+          name: profile.name || profile.email.split('@')[0],
+          picture: profile.picture ?? null,
+          google_refresh_token: tokenData.refresh_token ?? null,
+          google_access_token: tokenData.access_token,
+          google_token_expires_at: expiresAt,
+        });
+      }
+
+      const sessionToken = await createSessionToken(env, {
+        uid,
+        email: profile.email,
+        name: profile.name || profile.email.split('@')[0],
+        picture: profile.picture,
+      });
+
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: `${url.origin}/`,
+          'Set-Cookie': buildSetCookieHeader(sessionToken, request),
+        },
+      });
+    }
+
+    // 2c. GIS Client-Side Access Token Login (works even without GOOGLE_CLIENT_SECRET)
+    if (url.pathname === '/api/auth/google/token' && request.method === 'POST') {
+      let body: { access_token?: string; expires_in?: number };
+      try {
+        body = (await request.json()) as { access_token?: string; expires_in?: number };
+      } catch {
+        return Response.json({ detail: 'JSON inválido.' }, { status: 400, headers: corsHeaders });
+      }
+      const accessToken = String(body.access_token || '').trim();
+      if (!accessToken) {
+        return Response.json({ detail: 'Falta access_token.' }, { status: 400, headers: corsHeaders });
+      }
+      const profileRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!profileRes.ok) {
+        return Response.json(
+          { detail: 'Token de Google inválido o expirado.' },
+          { status: 401, headers: corsHeaders },
+        );
+      }
+      const profile = (await profileRes.json()) as {
+        sub?: string;
+        email?: string;
+        name?: string;
+        picture?: string;
+      };
+      if (!profile.sub || !profile.email) {
+        return Response.json(
+          { detail: 'No se pudo obtener el perfil de Google.' },
+          { status: 401, headers: corsHeaders },
+        );
+      }
+
+      const uid = resolveUserIdForEmail(profile.email, profile.sub, env);
+      const expiresAt = Date.now() + Math.max(300, Number(body.expires_in || 3500)) * 1000;
+      const displayName = profile.name || profile.email.split('@')[0];
+
+      if (env.DB) {
+        await getStorage(env, uid).upsertUser({
+          id: uid,
+          email: profile.email,
+          name: displayName,
+          picture: profile.picture ?? null,
+          google_access_token: accessToken,
+          google_token_expires_at: expiresAt,
+        });
+      }
+
+      const sessionToken = await createSessionToken(env, {
+        uid,
+        email: profile.email,
+        name: displayName,
+        picture: profile.picture,
+      });
+
+      return Response.json(
+        {
+          authenticated: true,
+          user: { uid, email: profile.email, name: displayName, picture: profile.picture },
+        },
+        {
+          headers: {
+            ...corsHeaders,
+            'Set-Cookie': buildSetCookieHeader(sessionToken, request),
+          },
+        },
+      );
+    }
+
+    // 2d. Automatic Workspace Access Token (silently refreshes via stored refresh_token across all devices!)
+    if (url.pathname === '/api/workspace/token' && request.method === 'GET') {
+      const sessionUser = await authenticateRequest(request, env);
+      if (!sessionUser) {
+        return Response.json({ detail: 'No autenticado.' }, { status: 401, headers: corsHeaders });
+      }
+      const storage = getStorage(env, sessionUser.uid);
+      const userRec = await storage.getUser(sessionUser.uid);
+      if (!userRec) {
+        return Response.json({ connected: false }, { headers: corsHeaders });
+      }
+
+      // Return cached valid access token if still fresh (>60s remaining)
+      if (
+        userRec.google_access_token &&
+        userRec.google_token_expires_at &&
+        userRec.google_token_expires_at > Date.now() + 60_000
+      ) {
+        return Response.json(
+          {
+            connected: true,
+            access_token: userRec.google_access_token,
+            expires_in: Math.floor((userRec.google_token_expires_at - Date.now()) / 1000),
+          },
+          { headers: corsHeaders },
+        );
+      }
+
+      // Silently refresh using stored refresh_token if available
+      const clientId = await resolveGoogleClientId(env);
+      if (userRec.google_refresh_token && clientId && env.GOOGLE_CLIENT_SECRET) {
+        const refreshRes = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            client_id: clientId,
+            client_secret: env.GOOGLE_CLIENT_SECRET,
+            refresh_token: userRec.google_refresh_token,
+            grant_type: 'refresh_token',
+          }),
+        });
+        if (refreshRes.ok) {
+          const data = (await refreshRes.json()) as {
+            access_token?: string;
+            expires_in?: number;
+          };
+          if (data.access_token) {
+            const expiresIn = Math.max(300, Number(data.expires_in || 3600));
+            const expiresAt = Date.now() + expiresIn * 1000;
+            await storage.saveUserGoogleTokens(sessionUser.uid, {
+              access_token: data.access_token,
+              expires_at: expiresAt,
+            });
+            return Response.json(
+              { connected: true, access_token: data.access_token, expires_in: expiresIn },
+              { headers: corsHeaders },
+            );
+          }
+        }
+      }
+
+      return Response.json({ connected: false }, { headers: corsHeaders });
+    }
+
+    if (url.pathname === '/api/workspace/disconnect' && request.method === 'POST') {
+      const sessionUser = await authenticateRequest(request, env);
+      if (!sessionUser) {
+        return Response.json({ detail: 'No autenticado.' }, { status: 401, headers: corsHeaders });
+      }
+      if (env.DB) {
+        await getStorage(env, sessionUser.uid).clearUserGoogleTokens(sessionUser.uid);
+      }
+      return Response.json({ connected: false }, { headers: corsHeaders });
     }
 
     if (url.pathname === '/api/auth/logout' && request.method === 'POST') {
@@ -121,9 +432,11 @@ export default {
 
     // 3. Protected fast text chat (gemini-3.5-flash-lite)
     if (url.pathname === '/api/chat' && request.method === 'POST') {
-      const denied = await requireSession(request, env, corsHeaders);
-      if (denied) return denied;
-      return handleChatRequest(request, env, corsHeaders);
+      const sessionUser = await authenticateRequest(request, env);
+      if (!sessionUser) {
+        return Response.json({ detail: 'No autenticado.' }, { status: 401, headers: corsHeaders });
+      }
+      return handleChatRequest(request, env, corsHeaders, sessionUser.uid);
     }
 
     // 3b. Protected native Gemini voice preview (audio/wav via gemini-2.5-flash-preview-tts)
@@ -276,6 +589,9 @@ export default {
       });
     }
 
+    const currentUser = await authenticateRequest(request, env);
+    const uid = currentUser?.uid ?? 'owner';
+
     // 4. Protected structured planner SSE endpoint (gemini-4-neon / gemini-4-carbon + Free fallback)
     if (url.pathname === '/api/plan' && request.method === 'POST') {
       const denied = await requireSession(request, env, corsHeaders);
@@ -287,7 +603,7 @@ export default {
     if (url.pathname === '/api/plans' && request.method === 'GET') {
       const denied = await requireSession(request, env, corsHeaders);
       if (denied) return denied;
-      const plans = await getStorage(env).listPlans(30);
+      const plans = await getStorage(env, uid).listPlans(30);
       return Response.json({ plans }, { headers: corsHeaders });
     }
 
@@ -295,7 +611,7 @@ export default {
       const denied = await requireSession(request, env, corsHeaders);
       if (denied) return denied;
       const planId = decodeURIComponent(url.pathname.slice('/api/plans/'.length));
-      const deleted = await getStorage(env).deletePlan(planId);
+      const deleted = await getStorage(env, uid).deletePlan(planId);
       return Response.json({ deleted }, { status: deleted ? 200 : 404, headers: corsHeaders });
     }
 
@@ -303,10 +619,10 @@ export default {
     if (url.pathname === '/api/settings' && request.method === 'GET') {
       const denied = await requireSession(request, env, corsHeaders);
       if (denied) return denied;
-      const storage = getStorage(env);
+      const storage = getStorage(env, uid);
       const [avatarImage, googleClientId, liveVoice, avatarMouthRaw] = await Promise.all([
         storage.getSetting('avatar_image'),
-        storage.getSetting('google_client_id'),
+        resolveGoogleClientId(env),
         storage.getSetting('live_voice'),
         storage.getSetting('avatar_mouth'),
       ]);
@@ -348,7 +664,7 @@ export default {
       } catch {
         return Response.json({ detail: 'JSON inválido.' }, { status: 400, headers: corsHeaders });
       }
-      const storage = getStorage(env);
+      const storage = getStorage(env, uid);
       if ('avatar_image' in body) {
         if (!body.avatar_image) {
           await storage.deleteSetting('avatar_image');
@@ -410,7 +726,7 @@ export default {
     if (url.pathname === '/api/memories' && request.method === 'GET') {
       const denied = await requireSession(request, env, corsHeaders);
       if (denied) return denied;
-      const memories = await getStorage(env).listMemories(100);
+      const memories = await getStorage(env, uid).listMemories(100);
       return Response.json({ memories }, { headers: corsHeaders });
     }
 
@@ -430,7 +746,7 @@ export default {
           { status: 400, headers: corsHeaders },
         );
       }
-      const created = await getStorage(env).createMemory(normalizeCategory(body.category), content);
+      const created = await getStorage(env, uid).createMemory(normalizeCategory(body.category), content);
       return Response.json({ memory: created }, { status: 201, headers: corsHeaders });
     }
 
@@ -450,7 +766,7 @@ export default {
         );
       }
       try {
-        const result = await extractAndSaveMemories(body.messages ?? [], env);
+        const result = await extractAndSaveMemories(body.messages ?? [], env, uid);
         return Response.json(result, { headers: corsHeaders });
       } catch (err) {
         return Response.json(
@@ -479,7 +795,7 @@ export default {
             { status: 400, headers: corsHeaders },
           );
         }
-        const updated = await getStorage(env).updateMemory(
+        const updated = await getStorage(env, uid).updateMemory(
           memoryId,
           normalizeCategory(body.category),
           content,
@@ -494,7 +810,7 @@ export default {
       }
 
       if (request.method === 'DELETE') {
-        const deleted = await getStorage(env).deleteMemory(memoryId);
+        const deleted = await getStorage(env, uid).deleteMemory(memoryId);
         return Response.json({ deleted }, { status: deleted ? 200 : 404, headers: corsHeaders });
       }
     }
@@ -503,7 +819,7 @@ export default {
     if (url.pathname === '/api/avatars' && request.method === 'GET') {
       const denied = await requireSession(request, env, corsHeaders);
       if (denied) return denied;
-      const avatars = await getStorage(env).listAvatars();
+      const avatars = await getStorage(env, uid).listAvatars();
       return Response.json({ avatars }, { headers: corsHeaders });
     }
 
@@ -516,7 +832,7 @@ export default {
       } catch {
         return Response.json({ detail: 'JSON inválido.' }, { status: 400, headers: corsHeaders });
       }
-      const created = await getStorage(env).createAvatar(body as unknown as Parameters<ReturnType<typeof getStorage>['createAvatar']>[0]);
+      const created = await getStorage(env, uid).createAvatar(body as unknown as Parameters<ReturnType<typeof getStorage>['createAvatar']>[0]);
       return Response.json({ avatar: created }, { status: 201, headers: corsHeaders });
     }
 
@@ -527,7 +843,7 @@ export default {
 
       if (rest.endsWith('/activate') && request.method === 'POST') {
         const avatarId = decodeURIComponent(rest.slice(0, -'/activate'.length));
-        const ok = await getStorage(env).setActiveAvatar(avatarId);
+        const ok = await getStorage(env, uid).setActiveAvatar(avatarId);
         return Response.json({ ok }, { status: ok ? 200 : 404, headers: corsHeaders });
       }
 
@@ -561,19 +877,19 @@ export default {
             { status: 400, headers: corsHeaders },
           );
         }
-        await getStorage(env).saveModelChunk(avatarId, idx, total, b64);
+        await getStorage(env, uid).saveModelChunk(avatarId, idx, total, b64);
         return Response.json({ ok: true, chunk_index: idx }, { headers: corsHeaders });
       }
 
       if (rest.endsWith('/model') && request.method === 'DELETE') {
         const avatarId = decodeURIComponent(rest.slice(0, -'/model'.length));
-        await getStorage(env).clearModelChunks(avatarId);
+        await getStorage(env, uid).clearModelChunks(avatarId);
         return Response.json({ ok: true }, { headers: corsHeaders });
       }
 
       if (rest.endsWith('/model') && request.method === 'GET') {
         const avatarId = decodeURIComponent(rest.slice(0, -'/model'.length));
-        const storage = getStorage(env);
+        const storage = getStorage(env, uid);
         const total = await storage.getModelTotalChunks(avatarId);
         if (total <= 0) {
           return Response.json(
@@ -623,7 +939,7 @@ export default {
         } catch {
           return Response.json({ detail: 'JSON inválido.' }, { status: 400, headers: corsHeaders });
         }
-        const updated = await getStorage(env).updateAvatar(avatarId, body);
+        const updated = await getStorage(env, uid).updateAvatar(avatarId, body);
         if (!updated) {
           return Response.json({ detail: 'Avatar no encontrado.' }, { status: 404, headers: corsHeaders });
         }
@@ -631,7 +947,7 @@ export default {
       }
 
       if (request.method === 'DELETE') {
-        const deleted = await getStorage(env).deleteAvatar(avatarId);
+        const deleted = await getStorage(env, uid).deleteAvatar(avatarId);
         return Response.json({ deleted }, { status: deleted ? 200 : 404, headers: corsHeaders });
       }
     }
@@ -641,15 +957,21 @@ export default {
       if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
         return new Response('Expected WebSocket upgrade', { status: 426 });
       }
-      const token = extractTokenFromRequest(request);
-      if (!(await verifySessionToken(token, env))) {
+      if (!currentUser) {
         return new Response('Unauthorized', { status: 401 });
       }
       const plannerParam = url.searchParams.get('planner');
       const incognito = url.searchParams.get('incognito') === '1';
       const voiceParam = url.searchParams.get('voice');
       const avatarIdParam = url.searchParams.get('avatarId');
-      return handleLiveWebSocket(env, plannerParam, incognito, voiceParam, avatarIdParam);
+      return handleLiveWebSocket(
+        env,
+        plannerParam,
+        incognito,
+        voiceParam,
+        avatarIdParam,
+        currentUser.uid,
+      );
     }
 
     // 8. Static frontend SPA (Vite build)

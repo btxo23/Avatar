@@ -28,6 +28,7 @@ export async function handleChatRequest(
   request: Request,
   env: Env,
   corsHeaders: Record<string, string>,
+  userId = 'owner',
 ): Promise<Response> {
   if (!env.GEMINI_API_KEY) {
     return Response.json(
@@ -54,7 +55,7 @@ export async function handleChatRequest(
   let systemInstruction = CHAT_SYSTEM_INSTRUCTION;
   if (env.DB) {
     try {
-      const storage = getStorage(env);
+      const storage = getStorage(env, userId);
       const allAvatars = await storage.listAvatars();
       const activeAvatar = allAvatars.find((a) => a.is_active) ?? allAvatars[0] ?? null;
       if (activeAvatar) {

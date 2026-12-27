@@ -589,12 +589,19 @@ export function AvatarCreatorTab({
                                 : 'border-slate-800 bg-slate-900/90 hover:border-cyan-500/50'
                             }`}
                           >
-                            <div className="relative aspect-square w-full overflow-hidden bg-slate-950">
+                            <div className="relative aspect-square w-full overflow-hidden bg-slate-900">
                               {item.thumbnail_url ? (
                                 <img
-                                  src={item.thumbnail_url}
+                                  src={`https://wsrv.nl/?url=${encodeURIComponent(item.thumbnail_url)}&w=220&h=220&fit=cover&output=webp&q=75`}
+                                  onError={(e) => {
+                                    const img = e.currentTarget;
+                                    if (item.thumbnail_url && img.src !== item.thumbnail_url) {
+                                      img.src = item.thumbnail_url;
+                                    }
+                                  }}
                                   alt={item.name}
                                   loading="lazy"
+                                  decoding="async"
                                   className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
                                 />
                               ) : (

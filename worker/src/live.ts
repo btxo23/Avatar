@@ -166,6 +166,7 @@ export async function handleLiveWebSocket(
   incognito = false,
   voiceChoice?: string | null,
   avatarId?: string | null,
+  userId = 'owner',
 ): Promise<Response> {
   if (!env.GEMINI_API_KEY) {
     return Response.json(
@@ -185,7 +186,7 @@ export async function handleLiveWebSocket(
 
   if (env.DB) {
     try {
-      const storage = getStorage(env);
+      const storage = getStorage(env, userId);
       allAvatars = await storage.listAvatars();
       const activeAvatar =
         (avatarId ? allAvatars.find((a) => a.id === avatarId) : null) ??
@@ -274,7 +275,7 @@ export async function handleLiveWebSocket(
         activePlans.delete(planId);
         if (!incognito && env.DB && result.markdown) {
           try {
-            await getStorage(env).savePlan({
+            await getStorage(env, userId).savePlan({
               id: planId,
               title: titulo,
               model: result.effectiveModel,
@@ -467,7 +468,7 @@ export async function handleLiveWebSocket(
               }
               if (found) {
                 if (env.DB) {
-                  await getStorage(env).setActiveAvatar(found.id).catch(() => {});
+                  await getStorage(env, userId).setActiveAvatar(found.id).catch(() => {});
                 }
                 safeSendJson(serverWs, {
                   type: 'switch_avatar',

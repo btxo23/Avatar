@@ -27,9 +27,20 @@ export interface PersistedPlanRecord {
   created_at: string;
 }
 
+export interface AuthUser {
+  uid: string;
+  email?: string;
+  name?: string;
+  picture?: string;
+}
+
 export interface AuthStatus {
   authenticated: boolean;
   configured: boolean;
+  google_client_id?: string | null;
+  google_oauth_enabled?: boolean;
+  workspace_connected?: boolean;
+  user?: AuthUser | null;
   live_model: string;
   chat_model: string;
 }
@@ -88,6 +99,42 @@ export async function fetchAuthStatus(): Promise<AuthStatus> {
     throw new Error('No se pudo verificar el estado de sesión.');
   }
   return res.json();
+}
+
+export async function loginWithGoogleToken(
+  accessToken: string,
+  expiresIn = 3500,
+): Promise<{ authenticated: boolean; user?: AuthUser }> {
+  const res = await fetch(apiUrl('/api/auth/google/token'), {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ access_token: accessToken, expires_in: expiresIn }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.detail || 'No se pudo iniciar sesión con Google.');
+  }
+  return res.json();
+}
+
+export async function fetchWorkspaceToken(): Promise<{
+  connected: boolean;
+  access_token?: string;
+  expires_in?: number;
+}> {
+  const res = await fetch(apiUrl('/api/workspace/token'), {
+    credentials: 'include',
+  });
+  if (!res.ok) return { connected: false };
+  return res.json();
+}
+
+export async function disconnectWorkspaceBackend(): Promise<void> {
+  await fetch(apiUrl('/api/workspace/disconnect'), {
+    method: 'POST',
+    credentials: 'include',
+  }).catch(() => {});
 }
 
 export async function loginWithAccessKey(accessKey: string): Promise<void> {

@@ -38,6 +38,7 @@ export function formatMemoriesForPrompt(memories: MemoryRecord[]): string {
 export async function extractAndSaveMemories(
   turns: ConversationTurn[],
   env: Env,
+  userId = 'owner',
 ): Promise<{ saved: MemoryRecord[]; skippedReason?: string }> {
   if (!env.GEMINI_API_KEY) {
     throw new Error('GEMINI_API_KEY no está configurada en el servidor.');
@@ -51,7 +52,7 @@ export async function extractAndSaveMemories(
     return { saved: [], skippedReason: 'No hay conversación para analizar.' };
   }
 
-  const storage = getStorage(env);
+  const storage = getStorage(env, userId);
   const existing = await storage.listMemories(60);
 
   const existingBlock = existing.length

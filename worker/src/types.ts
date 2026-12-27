@@ -4,10 +4,32 @@ export interface Env {
   GEMINI_API_KEY?: string;
   APP_ACCESS_KEY?: string;
   SESSION_SECRET?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  OWNER_EMAIL?: string;
   GEMINI_LIVE_MODEL?: string;
   GEMINI_CHAT_MODEL?: string;
   GEMINI_LIVE_VOICE?: string;
   CORS_ORIGINS?: string;
+}
+
+export interface SessionUser {
+  uid: string;
+  email?: string;
+  name?: string;
+  picture?: string;
+}
+
+export interface UserRecord {
+  id: string;
+  email: string;
+  name: string;
+  picture: string | null;
+  google_refresh_token: string | null;
+  google_access_token: string | null;
+  google_token_expires_at: number | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export type MemoryCategory = 'personal' | 'emociones' | 'objetivos' | 'preferencias' | 'otro';

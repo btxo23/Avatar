@@ -27,13 +27,17 @@ import {
   deleteAvatar,
   deleteMemory,
   deleteSavedPlan,
+  disconnectWorkspaceBackend,
   extractMemories,
   fetchAuthStatus,
   fetchAvatars,
   fetchMemories,
   fetchSavedPlans,
   fetchSettings,
+  fetchWorkspaceToken,
+  getApiBaseUrl,
   getLiveWebSocketUrl,
+  loginWithGoogleToken,
   logoutSession,
   saveSettings,
   sendFastChat,
@@ -49,6 +53,7 @@ import {
   hasValidAccessToken,
   resolveGoogleClientId,
   revokeAccessToken,
+  setAccessToken,
 } from './services/googleAuth';
 import { AuthGate } from './components/AuthGate';
 import {
@@ -285,8 +290,18 @@ export function App() {
     try {
       const status = await fetchAuthStatus();
       setAuth(status);
+      if (status.google_client_id) {
+        setGoogleClientId(status.google_client_id);
+      }
       if (status.authenticated) {
         void loadCloudData();
+        // Silently hydrate / auto-refresh Google Workspace token across all devices
+        void fetchWorkspaceToken().then((wt) => {
+          if (wt.connected && wt.access_token) {
+            setAccessToken(wt.access_token, wt.expires_in ?? 3500);
+            setWorkspaceConnected(true);
+          }
+        });
       }
     } catch {
       setAuth((prev) => ({ ...prev, authenticated: false }));
@@ -925,10 +940,15 @@ export function App() {
   }, []);
 
   const handleAuthorizeWorkspace = useCallback(async () => {
-    await getAccessToken({ interactive: true, clientId: googleClientId });
+    if (auth.google_oauth_enabled) {
+      window.location.href = `${getApiBaseUrl()}/api/auth/google/start`;
+      return;
+    }
+    const token = await getAccessToken({ interactive: true, clientId: googleClientId });
+    await loginWithGoogleToken(token, 3500).catch(() => {});
     setWorkspaceConnected(true);
     setShowWorkspaceConnect(false);
-  }, [googleClientId]);
+  }, [auth.google_oauth_enabled, googleClientId]);
 
   const handleWorkspaceActionComplete = useCallback(
     (result: { status: 'ok' | 'cancelled' | 'error'; detail: string }) => {
@@ -1026,7 +1046,14 @@ export function App() {
   }
 
   if (!auth.authenticated) {
-    return <AuthGate configured={auth.configured} onAuthenticated={() => void loadAuthStatus()} />;
+    return (
+      <AuthGate
+        configured={auth.configured}
+        googleClientId={auth.google_client_id || googleClientId}
+        googleOauthEnabled={auth.google_oauth_enabled}
+        onAuthenticated={() => void loadAuthStatus()}
+      />
+    );
   }
 
   const isLiveConnected = connectionStatus === 'ready';
@@ -1573,6 +1600,7 @@ export function App() {
           onAuthorize={handleAuthorizeWorkspace}
           onDisconnect={() => {
             revokeAccessToken();
+            void disconnectWorkspaceBackend();
             setWorkspaceConnected(false);
           }}
           onClose={() => setShowWorkspaceConnect(false)}
