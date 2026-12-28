@@ -255,9 +255,15 @@ export async function handleLiveWebSocket(
   let upstreamReady = false;
   let resumptionHandle: string | null = null;
   let browserClosed = false;
-  let reconnecting = false;
   let upstreamRetries = 0;
-  const pendingPcmQueue: ArrayBuffer[] = [];
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearRetryTimer = () => {
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  };
 
   const activePlans = new Map<string, AbortController>();
 
@@ -439,27 +445,8 @@ export async function handleLiveWebSocket(
 
         if (msg.setupComplete) {
           upstreamReady = true;
-          reconnecting = false;
           upstreamRetries = 0;
-          // Flush any brief PCM chunks captured during the ~250ms handoff
-          while (pendingPcmQueue.length > 0 && upstreamWs === ws && upstreamReady) {
-            const chunk = pendingPcmQueue.shift();
-            if (!chunk) break;
-            try {
-              ws.send(
-                JSON.stringify({
-                  realtimeInput: {
-                    audio: {
-                      mimeType: 'audio/pcm;rate=16000',
-                      data: arrayBufferToBase64(chunk),
-                    },
-                  },
-                }),
-              );
-            } catch {
-              break;
-            }
-          }
+          clearRetryTimer();
           safeSendJson(serverWs, {
             type: 'status',
             status: 'ready',
@@ -476,8 +463,9 @@ export async function handleLiveWebSocket(
           resumptionHandle = msg.sessionResumptionUpdate.newHandle;
         }
 
-        if (msg.goAway && !reconnecting && !browserClosed) {
-          reconnecting = true;
+        if (msg.goAway && !browserClosed) {
+          upstreamWs = null;
+          upstreamReady = false;
           safeSendJson(serverWs, {
             type: 'status',
             status: 'reconnecting',
@@ -621,15 +609,37 @@ export async function handleLiveWebSocket(
     });
 
     ws.addEventListener('close', (ev: CloseEvent) => {
-      // Ignore stale close events from a previous upstream socket replaced by switch_avatar or goAway
-      if (upstreamWs !== ws || reconnecting || browserClosed) return;
+      // Only ignore stale close events from a previous upstream socket replaced by switch_avatar or goAway
+      if (upstreamWs !== ws || browserClosed) return;
+      upstreamWs = null;
       upstreamReady = false;
 
-      // Transparent server-side recovery so the browser WebSocket NEVER drops.
-      // Even on 1008 (stale resumption handle / transient Live policy), clear handle and reopen cleanly.
+      const reasonLower = (ev.reason || '').toLowerCase();
+      const isQuotaExceeded =
+        reasonLower.includes('quota') ||
+        reasonLower.includes('exceeded') ||
+        reasonLower.includes('resource_exhausted') ||
+        reasonLower.includes('rate limit');
+
+      if (isQuotaExceeded) {
+        clearRetryTimer();
+        safeSendJson(serverWs, {
+          type: 'error',
+          code: 'QUOTA_EXCEEDED',
+          message:
+            'Se alcanzó el límite gratuito temporal de Gemini Live. Espera ~1 minuto para volver a hablar o usa el chat de texto.',
+        });
+        try {
+          serverWs.close(4429, 'Gemini Live quota exceeded');
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      // Transparent server-side recovery so the browser WebSocket NEVER drops on transient blips.
       const isFatalAuth = ev.code === 4401;
-      if (!isFatalAuth && upstreamRetries < 8) {
-        reconnecting = true;
+      if (!isFatalAuth && upstreamRetries < 6) {
         upstreamRetries += 1;
         if (ev.code === 1008 || upstreamRetries >= 2) {
           resumptionHandle = null;
@@ -639,11 +649,12 @@ export async function handleLiveWebSocket(
           status: 'reconnecting',
           detail: 'Manteniendo conexión de voz...',
         });
-        const delay = Math.min(2000, 250 * upstreamRetries);
-        setTimeout(() => {
+        const delay = Math.min(2500, 400 * upstreamRetries);
+        clearRetryTimer();
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
           if (browserClosed) return;
           void connectUpstream(Boolean(resumptionHandle)).catch(() => {
-            reconnecting = false;
             try {
               serverWs.close(1011, 'Upstream reconnect failed');
             } catch {
@@ -669,7 +680,7 @@ export async function handleLiveWebSocket(
 
     ws.addEventListener('error', () => {
       // Let close handler transparently auto-reconnect without alarming the user
-      if (upstreamWs !== ws || reconnecting || browserClosed) return;
+      if (upstreamWs !== ws || browserClosed) return;
     });
   };
 
@@ -690,12 +701,6 @@ export async function handleLiveWebSocket(
           );
         } catch {
           // ignore if reconnecting
-        }
-      } else {
-        // Keep last ~1.5s of PCM audio while swapping avatar/reconnecting so no words are lost
-        pendingPcmQueue.push(event.data);
-        if (pendingPcmQueue.length > 15) {
-          pendingPcmQueue.shift();
         }
       }
       return;
@@ -722,11 +727,10 @@ export async function handleLiveWebSocket(
         if (msg.type === 'switch_avatar') {
           void (async () => {
             if (browserClosed) return;
-            reconnecting = true;
+            clearRetryTimer();
             upstreamReady = false;
             resumptionHandle = null;
             upstreamRetries = 0;
-            pendingPcmQueue.length = 0;
             const prevWs = upstreamWs;
             upstreamWs = null;
             if (prevWs) {
@@ -741,7 +745,7 @@ export async function handleLiveWebSocket(
               await connectUpstream(false);
             }
           })().catch(() => {
-            reconnecting = false;
+            // ignore
           });
           return;
         }

@@ -652,8 +652,15 @@ export function App() {
               args: (msg.args ?? {}) as Record<string, unknown>,
             });
           } else if (msg.type === 'error') {
-            // Only show status hint; server/client auto-recover
-            setStatusDetail(msg.message || 'Reconectando sesión de voz...');
+            if (msg.code === 'QUOTA_EXCEEDED') {
+              setErrorBanner(
+                msg.message ||
+                  'Se alcanzó el límite gratuito temporal de Gemini Live. Espera ~1 minuto o usa el chat de texto.',
+              );
+            } else {
+              // Only show status hint; server/client auto-recover
+              setStatusDetail(msg.message || 'Reconectando sesión de voz...');
+            }
           }
         } catch {
           // ignore malformed control message
@@ -678,6 +685,14 @@ export function App() {
         if (ev.code === 4401) {
           setErrorBanner('Tu sesión expiró. Vuelve a iniciar sesión.');
           setAuth((prev) => ({ ...prev, authenticated: false }));
+          void stopVoiceSession(false);
+          return;
+        }
+
+        if (ev.code === 4429) {
+          setErrorBanner(
+            'Se alcanzó el límite gratuito temporal de voz de Gemini Live. Espera ~1 minuto para volver a hablar o usa el chat de texto.',
+          );
           void stopVoiceSession(false);
           return;
         }
