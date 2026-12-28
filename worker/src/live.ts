@@ -234,6 +234,7 @@ export async function handleLiveWebSocket(
   let resumptionHandle: string | null = null;
   let browserClosed = false;
   let reconnecting = false;
+  let upstreamRetries = 0;
 
   const activePlans = new Map<string, AbortController>();
 
@@ -415,6 +416,7 @@ export async function handleLiveWebSocket(
         if (msg.setupComplete) {
           upstreamReady = true;
           reconnecting = false;
+          upstreamRetries = 0;
           safeSendJson(serverWs, {
             type: 'status',
             status: 'ready',
@@ -575,6 +577,33 @@ export async function handleLiveWebSocket(
 
     ws.addEventListener('close', (ev: CloseEvent) => {
       if (reconnecting || browserClosed) return;
+      upstreamReady = false;
+
+      // Transparent server-side recovery so the user never gets disconnected or has to press Talk again
+      const isFatalAuthOrPolicy = ev.code === 1008 || ev.code === 4401;
+      if (!isFatalAuthOrPolicy && upstreamRetries < 6) {
+        reconnecting = true;
+        upstreamRetries += 1;
+        safeSendJson(serverWs, {
+          type: 'status',
+          status: 'reconnecting',
+          detail: 'Manteniendo conexión de voz...',
+        });
+        const delay = Math.min(2500, 350 * upstreamRetries);
+        setTimeout(() => {
+          if (browserClosed) return;
+          void connectUpstream(Boolean(resumptionHandle)).catch(() => {
+            reconnecting = false;
+            try {
+              serverWs.close(1011, 'Upstream reconnect failed');
+            } catch {
+              // ignore
+            }
+          });
+        }, delay);
+        return;
+      }
+
       if (ev.code !== 1000) {
         safeSendJson(serverWs, {
           type: 'error',
@@ -589,11 +618,8 @@ export async function handleLiveWebSocket(
     });
 
     ws.addEventListener('error', () => {
+      // Let close handler transparently auto-reconnect without alarming the user
       if (reconnecting || browserClosed) return;
-      safeSendJson(serverWs, {
-        type: 'error',
-        message: 'Error de conexión con Gemini Live API.',
-      });
     });
   };
 

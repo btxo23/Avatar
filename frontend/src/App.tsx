@@ -155,13 +155,18 @@ export function App() {
   const restPlanAbortRef = useRef<AbortController | null>(null);
   const messagesRef = useRef<TimelineMessage[]>([]);
   const incognitoRef = useRef(incognito);
+  const avatarsRef = useRef<AvatarRecord[]>([]);
+  const activeAvatarIdRef = useRef<string | null>(null);
   const activeAvatarNameRef = useRef<string>('Asistente');
   const pendingSwitchAvatarRef = useRef<{ id: string; name: string; requestedAt: number } | null>(
     null,
   );
   const pendingSwitchTimerRef = useRef<number | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const swappingWsRef = useRef(false);
   const wasEverReadyRef = useRef(false);
   const autoReconnectAttemptsRef = useRef(0);
+  const openLiveWsRef = useRef<((overrideAvatarId?: string | null) => void) | null>(null);
 
   const activeAvatar =
     avatars.find((a) => a.id === activeAvatarId) ??
@@ -170,8 +175,13 @@ export function App() {
     null;
 
   useEffect(() => {
+    avatarsRef.current = avatars;
+  }, [avatars]);
+
+  useEffect(() => {
+    activeAvatarIdRef.current = activeAvatar?.id ?? null;
     activeAvatarNameRef.current = activeAvatar?.name || 'Asistente';
-  }, [activeAvatar?.name]);
+  }, [activeAvatar?.id, activeAvatar?.name]);
 
   useEffect(() => {
     if (activeAvatar?.avatar_type === '3d-file') {
@@ -356,6 +366,16 @@ export function App() {
   const stopVoiceSession = useCallback(
     async (shouldExtract = false) => {
       intentionalCloseRef.current = true;
+      swappingWsRef.current = false;
+      pendingSwitchAvatarRef.current = null;
+      if (pendingSwitchTimerRef.current !== null) {
+        window.clearTimeout(pendingSwitchTimerRef.current);
+        pendingSwitchTimerRef.current = null;
+      }
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
       if (pingIntervalRef.current !== null) {
         window.clearInterval(pingIntervalRef.current);
         pingIntervalRef.current = null;
@@ -486,81 +506,64 @@ export function App() {
     [],
   );
 
-  const executePendingAvatarSwitch = useCallback(() => {
-    const pending = pendingSwitchAvatarRef.current;
-    if (!pending) return;
-    pendingSwitchAvatarRef.current = null;
-    if (pendingSwitchTimerRef.current !== null) {
-      window.clearTimeout(pendingSwitchTimerRef.current);
-      pendingSwitchTimerRef.current = null;
-    }
-    setActiveAvatarId(pending.id);
-    setAvatars((prev) => prev.map((a) => ({ ...a, is_active: a.id === pending.id })));
-    showMemoryToast(`Ahora hablando con ${pending.name}`);
-    void stopVoiceSession(false).then(() => {
-      window.setTimeout(() => {
-        const btn = document.getElementById('voice-reconnect-trigger');
-        btn?.click();
-      }, 280);
-    });
-  }, [showMemoryToast, stopVoiceSession]);
+  const openLiveWebSocket = useCallback(
+    (overrideAvatarId?: string | null) => {
+      if (intentionalCloseRef.current || !audioRef.current) return;
 
-  const startVoiceSession = useCallback(async () => {
-    setErrorBanner(null);
-    intentionalCloseRef.current = false;
-    wasEverReadyRef.current = false;
-    pendingSwitchAvatarRef.current = null;
-    if (pendingSwitchTimerRef.current !== null) {
-      window.clearTimeout(pendingSwitchTimerRef.current);
-      pendingSwitchTimerRef.current = null;
-    }
-    setConnectionStatus('connecting');
-    setStatusDetail('Solicitando acceso al micrófono...');
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      if (pingIntervalRef.current !== null) {
+        window.clearInterval(pingIntervalRef.current);
+        pingIntervalRef.current = null;
+      }
 
-    try {
-      const audio = new LiveAudioManager({
-        onPcmChunk: (pcmBuffer) => {
-          const ws = wsRef.current;
-          if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(pcmBuffer);
-          }
-        },
-        onOutputLevel: (level) => setOutputAudioLevel(level),
-        onMicLevel: (level) => setMicLevel(level),
-        onSpeakingChange: (speaking) => {
-          setIsSpeaking(speaking);
-          // Polite handoff: once the first avatar finishes speaking, hand off to the next avatar
-          if (!speaking && pendingSwitchAvatarRef.current) {
-            const elapsed = Date.now() - pendingSwitchAvatarRef.current.requestedAt;
-            if (elapsed >= 400) {
-              window.setTimeout(() => executePendingAvatarSwitch(), 220);
-            }
-          }
-        },
-      });
-      audio.setPlaybackRate(activeAvatar?.voice_pitch ?? 1.0);
-      audioRef.current = audio;
-      await audio.start();
+      // Close previous WS cleanly without stopping the live microphone or AudioContext
+      if (wsRef.current) {
+        swappingWsRef.current = true;
+        try {
+          wsRef.current.close(1000, 'Hot-swap reconnect');
+        } catch {
+          // ignore
+        }
+        wsRef.current = null;
+      }
 
-      setStatusDetail('Conectando con Gemini Live...');
+      const targetId = overrideAvatarId ?? activeAvatarIdRef.current;
+      const targetAv =
+        avatarsRef.current.find((a) => a.id === targetId) ??
+        avatarsRef.current.find((a) => a.is_active) ??
+        avatarsRef.current[0] ??
+        null;
+
+      if (targetAv) {
+        audioRef.current.setPlaybackRate(targetAv.voice_pitch ?? 1.0);
+      }
+
       const plannerChoice = selectedModel === 'carbon' ? 'carbon' : 'neon';
-      const voiceToUse = activeAvatar?.voice_name || liveVoice;
+      const voiceToUse = targetAv?.voice_name || liveVoice;
       const ws = new WebSocket(
-        getLiveWebSocketUrl(plannerChoice, incognitoRef.current, voiceToUse, activeAvatar?.id),
+        getLiveWebSocketUrl(plannerChoice, incognitoRef.current, voiceToUse, targetAv?.id),
       );
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
+      swappingWsRef.current = false;
 
       ws.onopen = () => {
-        setStatusDetail('Conectado. Preparando sesión de voz...');
+        if (wsRef.current !== ws) return;
+        setStatusDetail(
+          targetAv ? `Conectando con ${targetAv.name}...` : 'Preparando sesión de voz...',
+        );
         pingIntervalRef.current = window.setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'ping' }));
           }
-        }, 15000);
+        }, 12000);
       };
 
       ws.onmessage = (event) => {
+        if (wsRef.current !== ws) return;
         if (event.data instanceof ArrayBuffer) {
           audioRef.current?.enqueuePcm24k(event.data);
           return;
@@ -578,12 +581,12 @@ export function App() {
                 incognitoRef.current
                   ? 'Listo en Modo Incógnito (no se guardarán recuerdos).'
                   : msg.resumed
-                    ? 'Sesión renovada sin cortes. Habla cuando quieras.'
-                    : `Listo${activeAvatar ? ` · Hablando con ${activeAvatar.name}` : ''}. Habla cuando quieras.`,
+                    ? 'Conexión continua activa. Habla cuando quieras.'
+                    : `Listo${targetAv ? ` · Hablando con ${targetAv.name}` : ''}. Habla cuando quieras.`,
               );
             } else if (msg.status === 'reconnecting') {
               setConnectionStatus('reconnecting');
-              setStatusDetail(msg.detail || 'Reconectando sesión...');
+              setStatusDetail(msg.detail || 'Manteniendo conexión de voz...');
             }
           } else if (msg.type === 'interrupted') {
             audioRef.current?.interrupt();
@@ -607,12 +610,19 @@ export function App() {
               requestedAt: Date.now(),
             };
             showMemoryToast(`Al terminar, pasaremos con ${nextName}...`);
-            // Fallback timer in case the first avatar stays silent (3.5s) or talks very long (12s)
             if (pendingSwitchTimerRef.current !== null) {
               window.clearTimeout(pendingSwitchTimerRef.current);
             }
             pendingSwitchTimerRef.current = window.setTimeout(() => {
-              executePendingAvatarSwitch();
+              const p = pendingSwitchAvatarRef.current;
+              if (!p) return;
+              pendingSwitchAvatarRef.current = null;
+              setActiveAvatarId(p.id);
+              activeAvatarIdRef.current = p.id;
+              activeAvatarNameRef.current = p.name;
+              setAvatars((prev) => prev.map((a) => ({ ...a, is_active: a.id === p.id })));
+              showMemoryToast(`Ahora hablando con ${p.name}`);
+              openLiveWsRef.current?.(p.id);
             }, 4200);
           } else if (msg.type === 'workspace_action') {
             setPendingWorkspaceAction({
@@ -621,8 +631,8 @@ export function App() {
               args: (msg.args ?? {}) as Record<string, unknown>,
             });
           } else if (msg.type === 'error') {
-            setErrorBanner(msg.message || 'Error en la sesión de voz.');
-            setConnectionStatus('error');
+            // Only show error if we cannot auto-recover
+            setStatusDetail(msg.message || 'Reconectando sesión de voz...');
           }
         } catch {
           // ignore malformed control message
@@ -630,38 +640,109 @@ export function App() {
       };
 
       ws.onerror = () => {
-        // Defer error banner to onclose so mid-call drops can silently auto-reconnect first
+        // Handled cleanly by onclose auto-reconnect
       };
 
       ws.onclose = (ev) => {
-        if (intentionalCloseRef.current) {
-          void stopVoiceSession(false);
+        // Ignore stale or intentionally swapped sockets
+        if (wsRef.current !== ws || swappingWsRef.current || intentionalCloseRef.current) {
           return;
         }
+        if (pingIntervalRef.current !== null) {
+          window.clearInterval(pingIntervalRef.current);
+          pingIntervalRef.current = null;
+        }
+        wsRef.current = null;
+
         if (ev.code === 1008 || ev.code === 4401) {
-          setErrorBanner('Tu sesión expiró. Vuelve a ingresar tu clave.');
+          setErrorBanner('Tu sesión expiró. Vuelve a iniciar sesión.');
           setAuth((prev) => ({ ...prev, authenticated: false }));
           void stopVoiceSession(false);
           return;
         }
 
-        // Silent auto-reconnect on unexpected mid-call drops (up to 3 attempts)
-        if (wasEverReadyRef.current && autoReconnectAttemptsRef.current < 3) {
+        // Keep microphone alive & hot-swap WebSocket seamlessly (up to 12 automatic retries)
+        if (audioRef.current && autoReconnectAttemptsRef.current < 12) {
           autoReconnectAttemptsRef.current += 1;
+          const delay = Math.min(3000, 400 * autoReconnectAttemptsRef.current);
           setConnectionStatus('reconnecting');
-          setStatusDetail('Reconectando voz automáticamente...');
-          void stopVoiceSession(false).then(() => {
-            window.setTimeout(() => {
-              const btn = document.getElementById('voice-reconnect-trigger');
-              btn?.click();
-            }, 650);
-          });
+          setStatusDetail('Manteniendo conexión continua...');
+          reconnectTimerRef.current = window.setTimeout(() => {
+            openLiveWsRef.current?.();
+          }, delay);
           return;
         }
 
-        setErrorBanner('Se cortó la conexión de voz. Pulsa "Hablar en vivo" para reconectar.');
+        setErrorBanner('No se pudo mantener la conexión de voz. Revisa tu internet e intenta de nuevo.');
         void stopVoiceSession(false);
       };
+    },
+    [appendOrUpdateVoiceTranscript, handlePlanEvent, liveVoice, selectedModel, showMemoryToast, stopVoiceSession],
+  );
+
+  useEffect(() => {
+    openLiveWsRef.current = openLiveWebSocket;
+  }, [openLiveWebSocket]);
+
+  const executePendingAvatarSwitch = useCallback(() => {
+    const pending = pendingSwitchAvatarRef.current;
+    if (!pending) return;
+    pendingSwitchAvatarRef.current = null;
+    if (pendingSwitchTimerRef.current !== null) {
+      window.clearTimeout(pendingSwitchTimerRef.current);
+      pendingSwitchTimerRef.current = null;
+    }
+    setActiveAvatarId(pending.id);
+    activeAvatarIdRef.current = pending.id;
+    activeAvatarNameRef.current = pending.name;
+    setAvatars((prev) => prev.map((a) => ({ ...a, is_active: a.id === pending.id })));
+    showMemoryToast(`Ahora hablando con ${pending.name}`);
+    // Hot-swap ONLY the WebSocket so mic stays warm and Avatar 2 listens immediately!
+    openLiveWsRef.current?.(pending.id);
+  }, [showMemoryToast]);
+
+  const startVoiceSession = useCallback(async () => {
+    setErrorBanner(null);
+    intentionalCloseRef.current = false;
+    wasEverReadyRef.current = false;
+    autoReconnectAttemptsRef.current = 0;
+    pendingSwitchAvatarRef.current = null;
+    if (pendingSwitchTimerRef.current !== null) {
+      window.clearTimeout(pendingSwitchTimerRef.current);
+      pendingSwitchTimerRef.current = null;
+    }
+    setConnectionStatus('connecting');
+    setStatusDetail('Solicitando acceso al micrófono...');
+
+    try {
+      if (!audioRef.current) {
+        const audio = new LiveAudioManager({
+          onPcmChunk: (pcmBuffer) => {
+            const ws = wsRef.current;
+            if (ws && ws.readyState === WebSocket.OPEN) {
+              ws.send(pcmBuffer);
+            }
+          },
+          onOutputLevel: (level) => setOutputAudioLevel(level),
+          onMicLevel: (level) => setMicLevel(level),
+          onSpeakingChange: (speaking) => {
+            setIsSpeaking(speaking);
+            // Polite handoff: once Avatar 1 finishes speaking, hot-swap immediately to Avatar 2
+            if (!speaking && pendingSwitchAvatarRef.current) {
+              const elapsed = Date.now() - pendingSwitchAvatarRef.current.requestedAt;
+              if (elapsed >= 350) {
+                window.setTimeout(() => executePendingAvatarSwitch(), 180);
+              }
+            }
+          },
+        });
+        audio.setPlaybackRate(activeAvatar?.voice_pitch ?? 1.0);
+        audioRef.current = audio;
+        await audio.start();
+      }
+
+      setStatusDetail('Conectando con Gemini Live...');
+      openLiveWebSocket(activeAvatar?.id);
     } catch (err) {
       const message =
         err instanceof DOMException && err.name === 'NotAllowedError'
@@ -672,16 +753,7 @@ export function App() {
       setErrorBanner(message);
       await stopVoiceSession(false);
     }
-  }, [
-    activeAvatar,
-    appendOrUpdateVoiceTranscript,
-    executePendingAvatarSwitch,
-    handlePlanEvent,
-    liveVoice,
-    selectedModel,
-    showMemoryToast,
-    stopVoiceSession,
-  ]);
+  }, [activeAvatar, executePendingAvatarSwitch, openLiveWebSocket, stopVoiceSession]);
 
   const handleSelectVoice = useCallback(
     (voice: string) => {
@@ -1006,12 +1078,20 @@ export function App() {
 
   const handleActivateAvatar = useCallback(async (id: string) => {
     setActiveAvatarId(id);
+    activeAvatarIdRef.current = id;
     setAvatars((prev) => {
       const target = prev.find((a) => a.id === id);
-      if (target) setLiveVoice(target.voice_name);
+      if (target) {
+        setLiveVoice(target.voice_name);
+        activeAvatarNameRef.current = target.name;
+      }
       return prev.map((a) => ({ ...a, is_active: a.id === id }));
     });
     await activateAvatar(id).catch(() => {});
+    // If currently on a live voice call, hot-swap seamlessly to the newly selected avatar
+    if (audioRef.current && !intentionalCloseRef.current) {
+      openLiveWsRef.current?.(id);
+    }
   }, []);
 
   const handleDeleteAvatar = useCallback(async (id: string) => {
