@@ -1469,7 +1469,7 @@ export function App() {
       {/* Main Content Shell */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Minimal, Whisper-Quiet Top Bar */}
-        <header className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/70 bg-slate-950/90 px-4 py-2.5 backdrop-blur">
+        <header className="relative z-[60] flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/70 bg-slate-950/90 px-4 py-2.5 backdrop-blur">
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="truncate text-sm font-semibold text-slate-100">
               {activeAvatar?.name || 'Avatar Personal'}
@@ -1525,7 +1525,7 @@ export function App() {
                 </span>
               </button>
               {showCapacityPopover && (
-                <div className="absolute top-full z-50 mt-2 w-72 max-w-[90vw] rounded-xl border border-slate-700 bg-slate-900 p-3 text-xs text-slate-200 shadow-xl">
+                <div className="absolute top-full z-[70] mt-2 w-72 max-w-[90vw] rounded-xl border border-slate-700 bg-slate-900 p-3 text-xs text-slate-200 shadow-xl">
                   <p className="mb-1 font-semibold">
                     Voz gratuita: {capacity.available_models.length} de {capacity.total_models} motores ({capacity.capacity_pct}%)
                   </p>
