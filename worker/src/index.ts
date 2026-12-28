@@ -588,6 +588,9 @@ export default {
         'github.com',
         'objects.githubusercontent.com',
         'ipfs.io',
+        'dweb.link',
+        'w3s.link',
+        'nftstorage.link',
         'gateway.pinata.cloud',
         'cloudflare-ipfs.com',
       ]);
@@ -595,7 +598,9 @@ export default {
       const hostAllowed =
         allowedHosts.has(host) ||
         host.endsWith('.arweave.net') ||
-        host.endsWith('.ar-io.dev');
+        host.endsWith('.ar-io.dev') ||
+        host.endsWith('.ipfs.dweb.link') ||
+        host.endsWith('.ipfs.w3s.link');
       if (parsed.protocol !== 'https:' || !hostAllowed) {
         return Response.json(
           { detail: 'Host no permitido para descarga de VRM.' },

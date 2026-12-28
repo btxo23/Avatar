@@ -14,6 +14,8 @@ import {
   Sparkles,
   Bot,
   MessageCircle,
+  Camera,
+  RotateCcw,
 } from 'lucide-react';
 import {
   getApiBaseUrl,
@@ -25,6 +27,7 @@ import { GEMINI_LIVE_VOICES } from './VoiceControls';
 import { playVoicePreview } from '../lib/voicePreview';
 import {
   Avatar3DCanvas,
+  DEFAULT_CAMERA_CONFIG,
   DEFAULT_PRESET_3D,
   exportProceduralAvatarToGlb,
 } from './Avatar3DCanvas';
@@ -315,7 +318,10 @@ export function AvatarCreatorTab({
           avatar_type: avatarType,
           image_data: avatarType === 'image' ? imageData : null,
           mouth_config: existingMouth,
-          preset_3d: avatarType === '3d-custom' ? { ...preset3d, species: 'robot' } : null,
+          preset_3d:
+            avatarType === '3d-custom' || avatarType === '3d-file'
+              ? { ...preset3d, species: 'robot' }
+              : null,
           voice_name: voiceName,
           voice_pitch: voicePitch,
           personality: personality.trim(),
@@ -389,10 +395,10 @@ export function AvatarCreatorTab({
         </div>
       </div>
 
-      {/* Main Studio Area: Live 360° Stage (Left) + RPG Catalog / Robot / Voice / Behavior (Right) */}
-      <div className="grid flex-1 grid-cols-1 gap-4 xl:grid-cols-12">
-        {/* Left: Large Interactive 360° Stage */}
-        <div className="flex flex-col items-center justify-between rounded-2xl border border-slate-800 bg-gradient-to-b from-slate-900 via-slate-950 to-slate-950 p-4 xl:col-span-5">
+      {/* Main Studio Area: Live 360° Stage (Left) + Spacious RPG Catalog / Robot / Voice / Behavior (Right) */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
+        {/* Left: Interactive 360° Stage + Live Camera Distance/Angle Controls */}
+        <div className="flex flex-col items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-gradient-to-b from-slate-900 via-slate-950 to-slate-950 p-3.5 lg:col-span-4">
           <div className="flex w-full items-center justify-between text-[11px] text-slate-400">
             <span className="truncate font-medium text-slate-200">{name || 'Vista previa'}</span>
             <button
@@ -409,7 +415,7 @@ export function AvatarCreatorTab({
             </button>
           </div>
 
-          <div className="relative my-3 flex items-center justify-center">
+          <div className="relative my-1 flex items-center justify-center">
             {downloadingId && (
               <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 rounded-full bg-slate-950/80 backdrop-blur-sm">
                 <Loader2 className="h-7 w-7 animate-spin text-cyan-400" />
@@ -421,7 +427,7 @@ export function AvatarCreatorTab({
               <img
                 src={imageData}
                 alt={name}
-                className="h-56 w-56 rounded-full border-2 border-cyan-500/50 object-cover shadow-lg shadow-cyan-500/10"
+                className="h-52 w-52 rounded-full border-2 border-cyan-500/50 object-cover shadow-lg shadow-cyan-500/10"
               />
             ) : (
               <div className="rounded-full border-2 border-cyan-500/40 bg-slate-950 shadow-xl shadow-cyan-500/10">
@@ -431,18 +437,118 @@ export function AvatarCreatorTab({
                   modelBuffer={glbBuffer}
                   state={talkPreviewOn ? 'speaking' : 'idle'}
                   audioLevel={previewTalk}
-                  sizeClass="h-56 w-56 sm:h-64 sm:w-64"
+                  sizeClass="h-52 w-52 sm:h-56 sm:w-56"
                   interactive
+                  onCameraChange={(cam) =>
+                    setPreset3d((prev) => ({
+                      ...prev,
+                      camera: cam,
+                    }))
+                  }
                 />
               </div>
             )}
           </div>
 
-          <p className="mb-3 text-center text-[10px] text-slate-500">
-            {avatarType === 'image'
-              ? 'La posición de la boca se ajusta en la pantalla Hablar.'
-              : 'Arrastra sobre el personaje para girarlo 360°.'}
-          </p>
+          {/* Live Camera Distance, Height & Angle Controls (saved with avatar!) */}
+          {avatarType !== 'image' && (
+            <div className="w-full space-y-2 rounded-xl border border-slate-800/90 bg-slate-900/70 p-2.5 text-[11px]">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1 font-semibold text-cyan-200">
+                  <Camera className="h-3 w-3" aria-hidden="true" />
+                  <span>Cámara y encuadre</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPreset3d((prev) => ({
+                      ...prev,
+                      camera: { ...DEFAULT_CAMERA_CONFIG },
+                    }))
+                  }
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-0.5 text-[10px] text-slate-300 hover:border-cyan-500/40 hover:text-cyan-200"
+                >
+                  <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+                  <span>Centrar cara</span>
+                </button>
+              </div>
+
+              <label className="flex items-center justify-between gap-2 text-[10px] text-slate-300">
+                <span className="w-16 shrink-0">Distancia</span>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={2.0}
+                  step={0.05}
+                  value={preset3d.camera?.zoom ?? 1.0}
+                  onChange={(e) =>
+                    setPreset3d((prev) => ({
+                      ...prev,
+                      camera: {
+                        ...(prev.camera ?? DEFAULT_CAMERA_CONFIG),
+                        zoom: Number(e.target.value),
+                      },
+                    }))
+                  }
+                  className="flex-1 accent-cyan-400"
+                />
+                <span className="w-9 text-right font-mono text-cyan-300">
+                  {(preset3d.camera?.zoom ?? 1.0).toFixed(1)}x
+                </span>
+              </label>
+
+              <label className="flex items-center justify-between gap-2 text-[10px] text-slate-300">
+                <span className="w-16 shrink-0">Altura</span>
+                <input
+                  type="range"
+                  min={-0.35}
+                  max={0.35}
+                  step={0.02}
+                  value={preset3d.camera?.offsetY ?? 0}
+                  onChange={(e) =>
+                    setPreset3d((prev) => ({
+                      ...prev,
+                      camera: {
+                        ...(prev.camera ?? DEFAULT_CAMERA_CONFIG),
+                        offsetY: Number(e.target.value),
+                      },
+                    }))
+                  }
+                  className="flex-1 accent-cyan-400"
+                />
+                <span className="w-9 text-right font-mono text-cyan-300">
+                  {((preset3d.camera?.offsetY ?? 0) * 100).toFixed(0)}
+                </span>
+              </label>
+
+              <label className="flex items-center justify-between gap-2 text-[10px] text-slate-300">
+                <span className="w-16 shrink-0">Ángulo</span>
+                <input
+                  type="range"
+                  min={-3.14}
+                  max={3.14}
+                  step={0.05}
+                  value={preset3d.camera?.rotY ?? 0}
+                  onChange={(e) =>
+                    setPreset3d((prev) => ({
+                      ...prev,
+                      camera: {
+                        ...(prev.camera ?? DEFAULT_CAMERA_CONFIG),
+                        rotY: Number(e.target.value),
+                      },
+                    }))
+                  }
+                  className="flex-1 accent-cyan-400"
+                />
+                <span className="w-9 text-right font-mono text-cyan-300">
+                  {Math.round(((preset3d.camera?.rotY ?? 0) * 180) / Math.PI)}°
+                </span>
+              </label>
+              <p className="text-[9px] text-slate-500">
+                Arrastra o usa la rueda para ajustar. Al guardar, este ángulo queda fijo.
+              </p>
+            </div>
+          )}
 
           {/* Upload / Export Actions */}
           <div className="grid w-full grid-cols-2 gap-1.5 text-[11px]">
@@ -475,7 +581,7 @@ export function AvatarCreatorTab({
           </div>
 
           {glbName && avatarType === '3d-file' && (
-            <p className="mt-1.5 truncate text-[10px] text-emerald-300">
+            <p className="truncate text-[10px] text-emerald-300">
               Modelo listo: {glbName} (se sincroniza en la nube al guardar)
             </p>
           )}
@@ -497,7 +603,7 @@ export function AvatarCreatorTab({
         </div>
 
         {/* Right: 4 Clean Sub-Tabs (Catálogo 3D RPG, Robot Clásico, Voz, Comportamiento) */}
-        <div className="flex min-h-0 flex-col gap-3 xl:col-span-7">
+        <div className="flex min-h-0 flex-col gap-3 lg:col-span-8">
           <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-800 bg-slate-950/70 p-1 text-[11px] sm:grid-cols-4">
             {(
               [
@@ -573,10 +679,17 @@ export function AvatarCreatorTab({
                   </div>
                 ) : (
                   <>
-                    <div className="grid max-h-[340px] grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3 md:grid-cols-4">
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
                       {filteredCatalog.slice(0, visibleCount).map((item) => {
                         const isPicked = selectedCatalogId === item.id;
                         const isBusy = downloadingId === item.id;
+                        const rawThumb = item.thumbnail_url || '';
+                        const ipfsAlt = rawThumb.includes('dweb.link/ipfs/')
+                          ? rawThumb.replace('https://dweb.link/ipfs/', 'https://ipfs.io/ipfs/')
+                          : rawThumb;
+                        const primaryThumb = rawThumb
+                          ? `https://wsrv.nl/?url=${encodeURIComponent(ipfsAlt)}&w=240&h=240&fit=cover&output=webp&q=75`
+                          : '';
                         return (
                           <button
                             key={item.id}
@@ -590,13 +703,21 @@ export function AvatarCreatorTab({
                             }`}
                           >
                             <div className="relative aspect-square w-full overflow-hidden bg-slate-900">
-                              {item.thumbnail_url ? (
+                              {primaryThumb ? (
                                 <img
-                                  src={`https://wsrv.nl/?url=${encodeURIComponent(item.thumbnail_url)}&w=220&h=220&fit=cover&output=webp&q=75`}
+                                  src={primaryThumb}
+                                  data-step="0"
                                   onError={(e) => {
                                     const img = e.currentTarget;
-                                    if (item.thumbnail_url && img.src !== item.thumbnail_url) {
-                                      img.src = item.thumbnail_url;
+                                    const step = Number(img.dataset.step || '0');
+                                    if (step === 0 && ipfsAlt) {
+                                      img.dataset.step = '1';
+                                      img.src = ipfsAlt;
+                                    } else if (step === 1 && rawThumb && rawThumb !== ipfsAlt) {
+                                      img.dataset.step = '2';
+                                      img.src = rawThumb;
+                                    } else {
+                                      img.style.display = 'none';
                                     }
                                   }}
                                   alt={item.name}

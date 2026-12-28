@@ -77,6 +77,12 @@ export interface AvatarPreset3D {
   glasses: 'none' | 'round' | 'square' | 'cyber';
   shirtColor: string;
   headphones: boolean;
+  camera?: {
+    zoom: number;
+    offsetY: number;
+    rotY: number;
+    rotX: number;
+  };
 }
 
 export interface AvatarRecord {

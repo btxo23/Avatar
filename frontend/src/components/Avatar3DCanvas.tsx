@@ -359,6 +359,20 @@ export function exportProceduralAvatarToGlb(preset: AvatarPreset3D, filename: st
 // Avatar3DCanvas Component (VRM 0.x / 1.0 + GLB + Built-in Robot)
 // ---------------------------------------------------------------------------
 
+export interface AvatarCameraConfig {
+  zoom: number;
+  offsetY: number;
+  rotY: number;
+  rotX: number;
+}
+
+export const DEFAULT_CAMERA_CONFIG: AvatarCameraConfig = {
+  zoom: 1.0,
+  offsetY: 0,
+  rotY: 0,
+  rotX: 0,
+};
+
 interface Avatar3DCanvasProps {
   mode: '3d-custom' | '3d-file';
   preset3d: AvatarPreset3D;
@@ -368,6 +382,7 @@ interface Avatar3DCanvasProps {
   sizeClass?: string;
   interactive?: boolean;
   frameless?: boolean;
+  onCameraChange?: (cam: AvatarCameraConfig) => void;
 }
 
 const MOUTH_MORPH_NAMES = [
@@ -399,12 +414,19 @@ export function Avatar3DCanvas({
   sizeClass = 'h-44 w-44 sm:h-48 sm:w-48',
   interactive = false,
   frameless = false,
+  onCameraChange,
 }: Avatar3DCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef(audioLevel);
   const stateRef = useRef(state);
-  const dragRotYRef = useRef(0);
-  const dragRotXRef = useRef(0);
+  const onCameraChangeRef = useRef(onCameraChange);
+
+  const initCam = preset3d.camera ?? DEFAULT_CAMERA_CONFIG;
+  const camZoomRef = useRef(initCam.zoom || 1.0);
+  const camOffsetYRef = useRef(initCam.offsetY || 0);
+  const dragRotYRef = useRef(initCam.rotY || 0);
+  const dragRotXRef = useRef(initCam.rotX || 0);
+
   const draggingRef = useRef(false);
   const lastPointerRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
@@ -417,6 +439,41 @@ export function Avatar3DCanvas({
   }, [state]);
 
   useEffect(() => {
+    onCameraChangeRef.current = onCameraChange;
+  }, [onCameraChange]);
+
+  // Live-sync camera sliders without rebuilding the 3D scene
+  useEffect(() => {
+    if (!preset3d.camera) return;
+    camZoomRef.current = preset3d.camera.zoom || 1.0;
+    camOffsetYRef.current = preset3d.camera.offsetY || 0;
+    if (!draggingRef.current) {
+      dragRotYRef.current = preset3d.camera.rotY || 0;
+      dragRotXRef.current = preset3d.camera.rotX || 0;
+    }
+  }, [
+    preset3d.camera?.zoom,
+    preset3d.camera?.offsetY,
+    preset3d.camera?.rotY,
+    preset3d.camera?.rotX,
+  ]);
+
+  // Serialize non-camera robot appearance so camera slider changes don't trigger WebGL reload
+  const robotAppearanceKey =
+    mode === '3d-custom'
+      ? JSON.stringify({
+          skinColor: preset3d.skinColor,
+          secondaryColor: preset3d.secondaryColor,
+          eyeColor: preset3d.eyeColor,
+          shirtColor: preset3d.shirtColor,
+          headgear: preset3d.headgear,
+          headphones: preset3d.headphones,
+          headWidth: preset3d.headWidth,
+          eyeSize: preset3d.eyeSize,
+        })
+      : 'vrm';
+
+  useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
@@ -424,7 +481,11 @@ export function Avatar3DCanvas({
     const initW = container.clientWidth || 220;
     const initH = container.clientHeight || 220;
     const camera = new THREE.PerspectiveCamera(32, initW / initH, 0.05, 50);
-    camera.position.set(0, 0.14, 2.7);
+
+    let baseCamZ = 2.65;
+    let baseCamY = 0.14;
+    let baseLookY = 0.12;
+    camera.position.set(0, baseCamY, baseCamZ);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -481,10 +542,23 @@ export function Avatar3DCanvas({
           if (vrm) {
             VRMUtils.rotateVRM0(vrm);
 
+            // Natural relaxed resting pose: arms hanging DOWN at the sides (correct sign for VRM 0.x vs 1.0)
+            const isVrm0 = vrm.meta?.metaVersion === '0';
+            const armSign = isVrm0 ? 1 : -1;
             const leftArm = vrm.humanoid?.getNormalizedBoneNode('leftUpperArm');
             const rightArm = vrm.humanoid?.getNormalizedBoneNode('rightUpperArm');
-            if (leftArm) leftArm.rotation.z = -1.12;
-            if (rightArm) rightArm.rotation.z = 1.12;
+            const leftFore = vrm.humanoid?.getNormalizedBoneNode('leftLowerArm');
+            const rightFore = vrm.humanoid?.getNormalizedBoneNode('rightLowerArm');
+            if (leftArm) {
+              leftArm.rotation.z = 1.22 * armSign;
+              leftArm.rotation.x = 0.06;
+            }
+            if (rightArm) {
+              rightArm.rotation.z = -1.22 * armSign;
+              rightArm.rotation.x = 0.06;
+            }
+            if (leftFore) leftFore.rotation.y = 0.14 * armSign;
+            if (rightFore) rightFore.rotation.y = -0.14 * armSign;
 
             vrm.update(0);
             vrm.scene.updateMatrixWorld(true);
@@ -506,7 +580,7 @@ export function Avatar3DCanvas({
 
             const faceTarget = new THREE.Vector3(
               scaledCenter.x,
-              scaledBox.max.y - scaledSize.y * 0.13,
+              scaledBox.max.y - scaledSize.y * 0.12,
               scaledCenter.z,
             );
 
@@ -517,7 +591,7 @@ export function Avatar3DCanvas({
                 bonePos.y > scaledBox.min.y + scaledSize.y * 0.55 &&
                 bonePos.y <= scaledBox.max.y + 0.1
               ) {
-                faceTarget.set(bonePos.x, bonePos.y + 0.09, bonePos.z);
+                faceTarget.set(bonePos.x, bonePos.y + 0.095, bonePos.z);
               }
             }
 
@@ -525,8 +599,10 @@ export function Avatar3DCanvas({
             vrm.scene.position.sub(faceTarget);
             pivot.add(vrm.scene);
 
-            camera.position.set(0, 0.02, frameless ? 1.12 : 0.96);
-            camera.lookAt(0, 0, 0);
+            // Default crisp face portrait framing
+            baseCamZ = frameless ? 0.96 : 0.78;
+            baseCamY = 0.01;
+            baseLookY = 0.0;
 
             vrm.scene.traverse((child) => {
               if (child instanceof THREE.Mesh) {
@@ -562,8 +638,9 @@ export function Avatar3DCanvas({
           obj.position.sub(center.multiplyScalar(scale));
           if (size.y > size.x * 1.55) {
             obj.position.y -= 0.48;
-            camera.position.set(0, 0.3, 1.3);
-            camera.lookAt(0, 0.25, 0);
+            baseCamZ = 1.25;
+            baseCamY = 0.28;
+            baseLookY = 0.24;
           }
           obj.traverse((child) => {
             if (child instanceof THREE.Mesh && child.morphTargetDictionary && child.morphTargetInfluences) {
@@ -606,6 +683,12 @@ export function Avatar3DCanvas({
       const lvl = Math.max(0, Math.min(1, audioRef.current));
       const curState = stateRef.current;
 
+      // Apply live user-locked camera distance & vertical focus
+      const zoom = Math.max(0.45, Math.min(2.4, camZoomRef.current));
+      const offY = Math.max(-0.5, Math.min(0.5, camOffsetYRef.current));
+      camera.position.set(0, baseCamY + offY, baseCamZ / zoom);
+      camera.lookAt(0, baseLookY + offY, 0);
+
       if (elapsed > nextBlink) {
         blinkProgress = 1;
         nextBlink = elapsed + 2.6 + Math.random() * 3.2;
@@ -646,12 +729,12 @@ export function Avatar3DCanvas({
         const spineBone = loadedVrm.humanoid?.getNormalizedBoneNode('spine');
 
         if (headBone) {
-          headBone.rotation.y = Math.sin(elapsed * 0.85) * 0.08;
+          headBone.rotation.y = Math.sin(elapsed * 0.85) * 0.07;
           headBone.rotation.x =
-            Math.sin(elapsed * 1.3) * 0.03 + (curState === 'speaking' ? -lvl * 0.05 : 0);
-          headBone.rotation.z = Math.sin(elapsed * 0.6) * 0.025;
+            Math.sin(elapsed * 1.3) * 0.028 + (curState === 'speaking' ? -lvl * 0.05 : 0);
+          headBone.rotation.z = Math.sin(elapsed * 0.6) * 0.02;
         }
-        if (neckBone) neckBone.rotation.y = Math.sin(elapsed * 0.85) * 0.04;
+        if (neckBone) neckBone.rotation.y = Math.sin(elapsed * 0.85) * 0.035;
         if (spineBone) spineBone.rotation.x = Math.sin(elapsed * 1.6) * 0.015;
 
         const expr = loadedVrm.expressionManager;
@@ -704,7 +787,16 @@ export function Avatar3DCanvas({
       pmrem.dispose();
       renderer.dispose();
     };
-  }, [mode, preset3d, modelBuffer, frameless]);
+  }, [mode, robotAppearanceKey, modelBuffer, frameless]);
+
+  function emitCamera() {
+    onCameraChangeRef.current?.({
+      zoom: Math.round(camZoomRef.current * 100) / 100,
+      offsetY: Math.round(camOffsetYRef.current * 100) / 100,
+      rotY: Math.round(dragRotYRef.current * 100) / 100,
+      rotX: Math.round(dragRotXRef.current * 100) / 100,
+    });
+  }
 
   function onPointerDown(e: PointerEvent<HTMLDivElement>) {
     if (!interactive) return;
@@ -719,11 +811,13 @@ export function Avatar3DCanvas({
     const dy = e.clientY - lastPointerRef.current.y;
     lastPointerRef.current = { x: e.clientX, y: e.clientY };
     dragRotYRef.current += dx * 0.012;
-    dragRotXRef.current = Math.max(-0.45, Math.min(0.45, dragRotXRef.current + dy * 0.008));
+    dragRotXRef.current = Math.max(-0.5, Math.min(0.5, dragRotXRef.current + dy * 0.008));
   }
 
   function onPointerUp() {
+    if (!draggingRef.current) return;
     draggingRef.current = false;
+    emitCamera();
   }
 
   return (
@@ -732,6 +826,12 @@ export function Avatar3DCanvas({
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
+      onWheel={(e) => {
+        if (!interactive) return;
+        const next = Math.max(0.5, Math.min(2.2, camZoomRef.current - e.deltaY * 0.001));
+        camZoomRef.current = next;
+        emitCamera();
+      }}
       className={`${sizeClass} overflow-hidden ${frameless ? '' : 'rounded-full'} ${
         interactive ? 'cursor-grab touch-none active:cursor-grabbing' : ''
       }`}
