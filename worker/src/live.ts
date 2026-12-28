@@ -180,7 +180,19 @@ export async function handleLiveWebSocket(
   let cachedMemoriesPrompt = '';
   let memoriesLoaded = false;
 
-  const liveModel = env.GEMINI_LIVE_MODEL || 'gemini-live-1';
+  const primaryLiveModel = env.GEMINI_LIVE_MODEL || 'gemini-live-1';
+  const liveModelChain = Array.from(
+    new Set([
+      primaryLiveModel,
+      'gemini-3.8-live',
+      'gemini-3.1-flash-live-preview',
+      'gemini-2.5-flash-native-audio-latest',
+      'gemini-4-live',
+    ]),
+  );
+  let liveModelIndex = 0;
+  const currentLiveModel = () => liveModelChain[liveModelIndex] || primaryLiveModel;
+
   let liveVoice = ALLOWED_LIVE_VOICES.has((voiceChoice || env.GEMINI_LIVE_VOICE || 'Aoede').trim())
     ? (voiceChoice || env.GEMINI_LIVE_VOICE || 'Aoede').trim()
     : 'Aoede';
@@ -405,9 +417,10 @@ export async function handleLiveWebSocket(
     ws.accept();
     upstreamWs = ws;
 
+    const activeLiveModel = currentLiveModel();
     const setupPayload: Record<string, unknown> = {
       setup: {
-        model: `models/${liveModel}`,
+        model: `models/${activeLiveModel}`,
         generationConfig: {
           responseModalities: ['AUDIO'],
           speechConfig: {
@@ -450,7 +463,7 @@ export async function handleLiveWebSocket(
           safeSendJson(serverWs, {
             type: 'status',
             status: 'ready',
-            model: liveModel,
+            model: activeLiveModel,
             planner_model: plannerModel,
             avatarName: currentAvatarName,
             voice: liveVoice,
@@ -622,12 +635,38 @@ export async function handleLiveWebSocket(
         reasonLower.includes('rate limit');
 
       if (isQuotaExceeded) {
+        // Automatically fail over to the next available free Gemini Live model in the chain!
+        if (liveModelIndex + 1 < liveModelChain.length) {
+          liveModelIndex += 1;
+          resumptionHandle = null;
+          upstreamRetries = 0;
+          safeSendJson(serverWs, {
+            type: 'status',
+            status: 'reconnecting',
+            detail: `Cambiando a motor de voz disponible (${currentLiveModel()})...`,
+          });
+          clearRetryTimer();
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            if (!browserClosed) {
+              void connectUpstream(false).catch(() => {
+                try {
+                  serverWs.close(1011, 'Fallback model failed');
+                } catch {
+                  // ignore
+                }
+              });
+            }
+          }, 150);
+          return;
+        }
+
         clearRetryTimer();
         safeSendJson(serverWs, {
           type: 'error',
           code: 'QUOTA_EXCEEDED',
           message:
-            'Se alcanzó el límite gratuito temporal de Gemini Live. Espera ~1 minuto para volver a hablar o usa el chat de texto.',
+            'Se alcanzó el límite gratuito diario de todos los modelos de voz Gemini Live. Usa el chat de texto o vuelve mañana.',
         });
         try {
           serverWs.close(4429, 'Gemini Live quota exceeded');
