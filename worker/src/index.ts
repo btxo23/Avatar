@@ -7,6 +7,11 @@ import {
   verifyAccessKey,
 } from './auth';
 import { handleChatRequest } from './chat';
+import {
+  checkAndRecordRequest,
+  getCapacitySnapshot,
+  resetFirewall,
+} from './firewall';
 import { handleLiveWebSocket } from './live';
 import { extractAndSaveMemories, type ConversationTurn } from './memory';
 import { handlePlanSseRequest } from './planner';
@@ -449,11 +454,45 @@ export default {
       );
     }
 
+    // 2d. Capacity & Firewall status (for top-center indicator bar)
+    if (url.pathname === '/api/system/capacity' && request.method === 'GET') {
+      const sessionUser = await authenticateRequest(request, env);
+      if (!sessionUser) {
+        return Response.json({ detail: 'No autenticado.' }, { status: 401, headers: corsHeaders });
+      }
+      const snapshot = await getCapacitySnapshot(env);
+      return Response.json(snapshot, { headers: corsHeaders });
+    }
+
+    if (url.pathname === '/api/system/firewall/reset' && request.method === 'POST') {
+      const sessionUser = await authenticateRequest(request, env);
+      if (!sessionUser || sessionUser.uid !== 'owner') {
+        return Response.json(
+          { detail: 'Solo el propietario puede reiniciar el cortafuegos.' },
+          { status: 403, headers: corsHeaders },
+        );
+      }
+      await resetFirewall(env);
+      const snapshot = await getCapacitySnapshot(env);
+      return Response.json(snapshot, { headers: corsHeaders });
+    }
+
     // 3. Protected fast text chat (gemini-3.5-flash-lite)
     if (url.pathname === '/api/chat' && request.method === 'POST') {
       const sessionUser = await authenticateRequest(request, env);
       if (!sessionUser) {
         return Response.json({ detail: 'No autenticado.' }, { status: 401, headers: corsHeaders });
+      }
+      const fw = await checkAndRecordRequest(env, 'api');
+      if (!fw.allowed) {
+        return Response.json(
+          {
+            detail:
+              fw.reason ||
+              'Cortafuegos activo temporalmente para proteger tu cuota gratuita. Intenta en unos minutos.',
+          },
+          { status: 503, headers: corsHeaders },
+        );
       }
       if (env.DB) {
         const quota = await getStorage(env, sessionUser.uid).checkAndIncrementUsage(
@@ -1049,6 +1088,27 @@ export default {
             { status: 429 },
           );
         }
+      }
+      const fw = await checkAndRecordRequest(env, 'voice');
+      if (!fw.allowed) {
+        const pair = new WebSocketPair();
+        const [clientWs, serverWs] = Object.values(pair);
+        serverWs.accept();
+        try {
+          serverWs.send(
+            JSON.stringify({
+              type: 'error',
+              code: 'FIREWALL_ACTIVE',
+              message:
+                fw.reason ||
+                'Cortafuegos activo temporalmente para proteger tu cuota gratuita.',
+            }),
+          );
+          serverWs.close(4429, 'Firewall active');
+        } catch {
+          // ignore
+        }
+        return new Response(null, { status: 101, webSocket: clientWs });
       }
       const plannerParam = url.searchParams.get('planner');
       const incognito = url.searchParams.get('incognito') === '1';

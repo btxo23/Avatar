@@ -1,3 +1,9 @@
+import {
+  getExhaustedModelsToday,
+  getLiveModelChain,
+  markModelExhaustedToday,
+  recordUpstreamErrorAndCheck,
+} from './firewall';
 import { formatMemoriesForPrompt } from './memory';
 import { resolvePlannerModel, streamStructuredPlan, type PlannerModelId } from './planner';
 import { getStorage } from './storage';
@@ -180,18 +186,12 @@ export async function handleLiveWebSocket(
   let cachedMemoriesPrompt = '';
   let memoriesLoaded = false;
 
-  const primaryLiveModel = env.GEMINI_LIVE_MODEL || 'gemini-live-1';
-  const liveModelChain = Array.from(
-    new Set([
-      primaryLiveModel,
-      'gemini-3.8-live',
-      'gemini-3.1-flash-live-preview',
-      'gemini-2.5-flash-native-audio-latest',
-      'gemini-4-live',
-    ]),
-  );
+  const allLiveModels = getLiveModelChain(env);
+  const exhaustedToday = new Set(await getExhaustedModelsToday(env));
+  const availableLiveModels = allLiveModels.filter((m) => !exhaustedToday.has(m));
+  const liveModelChain = availableLiveModels.length > 0 ? availableLiveModels : allLiveModels;
   let liveModelIndex = 0;
-  const currentLiveModel = () => liveModelChain[liveModelIndex] || primaryLiveModel;
+  const currentLiveModel = () => liveModelChain[liveModelIndex] || allLiveModels[0];
 
   let liveVoice = ALLOWED_LIVE_VOICES.has((voiceChoice || env.GEMINI_LIVE_VOICE || 'Aoede').trim())
     ? (voiceChoice || env.GEMINI_LIVE_VOICE || 'Aoede').trim()
@@ -635,6 +635,12 @@ export async function handleLiveWebSocket(
         reasonLower.includes('rate limit');
 
       if (isQuotaExceeded) {
+        void markModelExhaustedToday(env, activeLiveModel).then(() => {
+          if (!browserClosed) {
+            safeSendJson(serverWs, { type: 'capacity_update' });
+          }
+        });
+
         // Automatically fail over to the next available free Gemini Live model in the chain!
         if (liveModelIndex + 1 < liveModelChain.length) {
           liveModelIndex += 1;
@@ -676,31 +682,52 @@ export async function handleLiveWebSocket(
         return;
       }
 
-      // Transparent server-side recovery so the browser WebSocket NEVER drops on transient blips.
+      // Transparent server-side recovery with circuit-breaker firewall protection
       const isFatalAuth = ev.code === 4401;
-      if (!isFatalAuth && upstreamRetries < 6) {
+      if (!isFatalAuth && upstreamRetries < 4) {
         upstreamRetries += 1;
         if (ev.code === 1008 || upstreamRetries >= 2) {
           resumptionHandle = null;
         }
-        safeSendJson(serverWs, {
-          type: 'status',
-          status: 'reconnecting',
-          detail: 'Manteniendo conexión de voz...',
-        });
-        const delay = Math.min(2500, 400 * upstreamRetries);
-        clearRetryTimer();
-        retryTimer = setTimeout(() => {
-          retryTimer = null;
+        void (async () => {
+          const fw = await recordUpstreamErrorAndCheck(env);
           if (browserClosed) return;
-          void connectUpstream(Boolean(resumptionHandle)).catch(() => {
+          if (fw.tripped) {
+            clearRetryTimer();
+            safeSendJson(serverWs, { type: 'capacity_update' });
+            safeSendJson(serverWs, {
+              type: 'error',
+              code: 'FIREWALL_ACTIVE',
+              message:
+                fw.reason ||
+                'Cortafuegos activado por demasiados errores seguidos. Pausa temporal para cuidar tu cuota.',
+            });
             try {
-              serverWs.close(1011, 'Upstream reconnect failed');
+              serverWs.close(4429, 'Firewall active');
             } catch {
               // ignore
             }
+            return;
+          }
+          safeSendJson(serverWs, {
+            type: 'status',
+            status: 'reconnecting',
+            detail: 'Manteniendo conexión de voz...',
           });
-        }, delay);
+          const delay = Math.min(2500, 450 * upstreamRetries);
+          clearRetryTimer();
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            if (browserClosed) return;
+            void connectUpstream(Boolean(resumptionHandle)).catch(() => {
+              try {
+                serverWs.close(1011, 'Upstream reconnect failed');
+              } catch {
+                // ignore
+              }
+            });
+          }, delay);
+        })();
         return;
       }
 

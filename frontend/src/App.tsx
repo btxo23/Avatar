@@ -15,11 +15,14 @@ import {
   MicOff,
   PhoneOff,
   Sparkles,
+  ShieldCheck,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   AuthStatus,
   AvatarMouthConfig,
   AvatarRecord,
+  CapacitySnapshot,
   MemoryCategory,
   MemoryRecord,
   activateAvatar,
@@ -32,6 +35,7 @@ import {
   extractMemories,
   fetchAuthStatus,
   fetchAvatars,
+  fetchCapacityStatus,
   fetchMemories,
   fetchSavedPlans,
   fetchSettings,
@@ -40,6 +44,7 @@ import {
   getLiveWebSocketUrl,
   loginWithGoogleToken,
   logoutSession,
+  resetFirewallStatus,
   saveSettings,
   sendFastChat,
   streamStructuredPlanRequest,
@@ -150,6 +155,10 @@ export function App() {
   });
   const [immersiveMode, setImmersiveMode] = useState(false);
   const [showChatInTalk, setShowChatInTalk] = useState(true);
+  const [capacity, setCapacity] = useState<CapacitySnapshot | null>(null);
+  const [showCapacityPopover, setShowCapacityPopover] = useState(false);
+  const [activeLiveModelName, setActiveLiveModelName] = useState<string | null>(null);
+  const [resettingFirewall, setResettingFirewall] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<LiveAudioManager | null>(null);
@@ -169,6 +178,7 @@ export function App() {
   const swappingWsRef = useRef(false);
   const wasEverReadyRef = useRef(false);
   const autoReconnectAttemptsRef = useRef(0);
+  const recentDropTsRef = useRef<number[]>([]);
   const openLiveWsRef = useRef<((overrideAvatarId?: string | null) => void) | null>(null);
 
   const activeAvatar =
@@ -260,13 +270,33 @@ export function App() {
     }
   }, []);
 
+  const refreshCapacity = useCallback(async () => {
+    const snap = await fetchCapacityStatus();
+    if (snap) setCapacity(snap);
+  }, []);
+
+  const handleResetFirewall = useCallback(async () => {
+    setResettingFirewall(true);
+    try {
+      const snap = await resetFirewallStatus();
+      if (snap) {
+        setCapacity(snap);
+        setErrorBanner(null);
+      }
+    } finally {
+      setResettingFirewall(false);
+    }
+  }, []);
+
   const loadCloudData = useCallback(async () => {
-    const [mems, savedPlans, settings, savedAvatars] = await Promise.all([
+    const [mems, savedPlans, settings, savedAvatars, cap] = await Promise.all([
       fetchMemories(),
       fetchSavedPlans(),
       fetchSettings(),
       fetchAvatars(),
+      fetchCapacityStatus(),
     ]);
+    if (cap) setCapacity(cap);
     setMemories(mems);
     setAvatars(savedAvatars);
     const current = savedAvatars.find((a) => a.is_active) ?? savedAvatars[0] ?? null;
@@ -578,6 +608,9 @@ export function App() {
             if (msg.status === 'ready') {
               wasEverReadyRef.current = true;
               autoReconnectAttemptsRef.current = 0;
+              recentDropTsRef.current = [];
+              setActiveLiveModelName(typeof msg.model === 'string' ? msg.model : null);
+              void refreshCapacity();
               setErrorBanner(null);
               setConnectionStatus('ready');
               const speakerLabel =
@@ -651,12 +684,18 @@ export function App() {
               name: msg.name,
               args: (msg.args ?? {}) as Record<string, unknown>,
             });
+          } else if (msg.type === 'capacity_update') {
+            void refreshCapacity();
           } else if (msg.type === 'error') {
-            if (msg.code === 'QUOTA_EXCEEDED') {
+            if (msg.code === 'FIREWALL_ACTIVE') {
+              setErrorBanner(msg.message || 'Cortafuegos activo: pausa temporal de solicitudes de voz.');
+              void refreshCapacity();
+            } else if (msg.code === 'QUOTA_EXCEEDED') {
               setErrorBanner(
                 msg.message ||
                   'Se alcanzó el límite gratuito temporal de Gemini Live. Espera ~1 minuto o usa el chat de texto.',
               );
+              void refreshCapacity();
             } else {
               // Only show status hint; server/client auto-recover
               setStatusDetail(msg.message || 'Reconectando sesión de voz...');
@@ -691,8 +730,22 @@ export function App() {
 
         if (ev.code === 4429) {
           setErrorBanner(
-            'Se alcanzó el límite gratuito temporal de voz de Gemini Live. Espera ~1 minuto para volver a hablar o usa el chat de texto.',
+            (prev) =>
+              prev ||
+              'Se alcanzó el límite gratuito temporal de voz de Gemini Live. Espera unos minutos o usa el chat de texto.',
           );
+          void refreshCapacity();
+          void stopVoiceSession(false);
+          return;
+        }
+
+        // Local fuse: too many unexpected drops in 60s -> pause instead of looping
+        const nowTs = Date.now();
+        recentDropTsRef.current = [...recentDropTsRef.current.filter((t) => nowTs - t < 60000), nowTs];
+        if (recentDropTsRef.current.length >= 6) {
+          recentDropTsRef.current = [];
+          setErrorBanner('Pausa de seguridad: demasiados cortes seguidos. Espera un momento y vuelve a iniciar la voz.');
+          void refreshCapacity();
           void stopVoiceSession(false);
           return;
         }
@@ -712,8 +765,16 @@ export function App() {
         void stopVoiceSession(false);
       };
     },
-    [appendOrUpdateVoiceTranscript, handlePlanEvent, liveVoice, selectedModel, showMemoryToast, stopVoiceSession],
+    [appendOrUpdateVoiceTranscript, handlePlanEvent, liveVoice, refreshCapacity, selectedModel, showMemoryToast, stopVoiceSession],
   );
+
+  useEffect(() => {
+    if (!auth.authenticated) return;
+    const id = window.setInterval(() => {
+      void refreshCapacity();
+    }, 25000);
+    return () => window.clearInterval(id);
+  }, [auth.authenticated, refreshCapacity]);
 
   useEffect(() => {
     openLiveWsRef.current = openLiveWebSocket;
@@ -1426,6 +1487,75 @@ export function App() {
               </span>
             )}
           </div>
+
+          {capacity && (
+            <div className="relative flex min-w-0 flex-1 justify-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCapacityPopover((v) => !v);
+                  void refreshCapacity();
+                }}
+                className={`inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                  capacity.firewall_active
+                    ? 'border-red-500/50 bg-red-500/15 text-red-200'
+                    : capacity.capacity_pct < 40
+                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                      : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                }`}
+                aria-label="Capacidad de voz gratuita"
+              >
+                {capacity.firewall_active ? (
+                  <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span className="h-1.5 w-14 overflow-hidden rounded-full bg-slate-800 sm:w-24">
+                  <span
+                    className={`block h-full rounded-full ${
+                      capacity.firewall_active ? 'bg-red-400' : capacity.capacity_pct < 40 ? 'bg-amber-400' : 'bg-emerald-400'
+                    }`}
+                    style={{ width: `${capacity.firewall_active ? 100 : capacity.capacity_pct}%` }}
+                  />
+                </span>
+                <span>
+                  {capacity.firewall_active
+                    ? `Pausa ${capacity.firewall_remaining_sec}s`
+                    : `${capacity.available_models.length}/${capacity.total_models}`}
+                </span>
+              </button>
+              {showCapacityPopover && (
+                <div className="absolute top-full z-50 mt-2 w-72 max-w-[90vw] rounded-xl border border-slate-700 bg-slate-900 p-3 text-xs text-slate-200 shadow-xl">
+                  <p className="mb-1 font-semibold">
+                    Voz gratuita: {capacity.available_models.length} de {capacity.total_models} motores ({capacity.capacity_pct}%)
+                  </p>
+                  {activeLiveModelName && <p className="text-cyan-300">En uso: {activeLiveModelName}</p>}
+                  {capacity.recommended_model && (
+                    <p className="text-slate-400">Siguiente: {capacity.recommended_model}</p>
+                  )}
+                  {capacity.exhausted_models.length > 0 && (
+                    <p className="mt-1 text-amber-300">Agotados hoy: {capacity.exhausted_models.join(', ')}</p>
+                  )}
+                  <p className="mt-1 text-slate-400">Conexiones de voz último minuto: {capacity.voice_opens_last_min}</p>
+                  {capacity.firewall_active ? (
+                    <div className="mt-2 rounded-lg border border-red-500/40 bg-red-500/10 p-2 text-red-200">
+                      <p>Cortafuegos activo: {capacity.firewall_reason || 'actividad inusual'}.</p>
+                      <button
+                        type="button"
+                        disabled={resettingFirewall}
+                        onClick={() => void handleResetFirewall()}
+                        className="mt-1.5 rounded-md border border-red-400/50 px-2 py-1 font-medium hover:bg-red-500/20 disabled:opacity-50"
+                      >
+                        {resettingFirewall ? 'Reiniciando…' : 'Reiniciar cortafuegos'}
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-emerald-300">Cortafuegos: todo normal.</p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex items-center gap-1.5">
             <button

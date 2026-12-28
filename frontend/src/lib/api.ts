@@ -476,3 +476,41 @@ export async function deleteAvatar(id: string): Promise<void> {
     credentials: 'include',
   });
 }
+
+// --- Capacity & Firewall Status ---
+
+export interface CapacitySnapshot {
+  total_models: number;
+  available_models: string[];
+  exhausted_models: string[];
+  capacity_pct: number;
+  recommended_model: string | null;
+  firewall_active: boolean;
+  firewall_reason: string | null;
+  firewall_until: number | null;
+  firewall_remaining_sec: number;
+  voice_opens_last_min: number;
+  day_utc: string;
+}
+
+export async function fetchCapacityStatus(): Promise<CapacitySnapshot | null> {
+  try {
+    const res = await fetch(apiUrl('/api/system/capacity'), {
+      credentials: 'include',
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as CapacitySnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export async function resetFirewallStatus(): Promise<CapacitySnapshot | null> {
+  const res = await fetch(apiUrl('/api/system/firewall/reset'), {
+    method: 'POST',
+    credentials: 'include',
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as CapacitySnapshot;
+}
+
