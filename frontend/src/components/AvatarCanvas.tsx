@@ -1,7 +1,7 @@
 import { ChangeEvent, PointerEvent, useEffect, useRef, useState } from 'react';
 import { ImagePlus, RotateCcw, SlidersHorizontal, Check } from 'lucide-react';
 import type { AvatarMouthConfig, AvatarPreset3D, AvatarType } from '../lib/api';
-import { Avatar3DCanvas, DEFAULT_PRESET_3D } from './Avatar3DCanvas';
+import { Avatar3DCanvas, type AvatarCameraConfig, DEFAULT_PRESET_3D } from './Avatar3DCanvas';
 
 export type AvatarState = 'idle' | 'listening' | 'speaking' | 'planning';
 export type AvatarEmotion = 'neutral' | 'happy' | 'focused' | 'curious';
@@ -25,6 +25,7 @@ export interface AvatarCanvasProps {
   onUploadImage?: (compressedDataUrl: string) => void;
   onResetImage?: () => void;
   onChangeMouthConfig?: (config: AvatarMouthConfig) => void;
+  onCameraChange?: (cam: AvatarCameraConfig) => void;
   size?: 'default' | 'hero' | 'immersive';
   interactive3d?: boolean;
   className?: string;
@@ -237,6 +238,7 @@ export function AvatarCanvas({
   onUploadImage,
   onResetImage,
   onChangeMouthConfig,
+  onCameraChange,
   size = 'default',
   interactive3d = false,
   className = '',
@@ -385,6 +387,7 @@ export function AvatarCanvas({
           sizeClass="h-full w-full"
           interactive={interactive3d}
           frameless
+          onCameraChange={onCameraChange}
         />
       </div>
     );
@@ -412,6 +415,7 @@ export function AvatarCanvas({
               audioLevel={clampedLevel}
               sizeClass="h-full w-full"
               interactive={interactive3d}
+              onCameraChange={onCameraChange}
             />
           </div>
         ) : showPhoto ? (

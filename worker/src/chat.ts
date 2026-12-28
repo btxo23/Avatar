@@ -59,7 +59,7 @@ export async function handleChatRequest(
       const allAvatars = await storage.listAvatars();
       const activeAvatar = allAvatars.find((a) => a.is_active) ?? allAvatars[0] ?? null;
       if (activeAvatar) {
-        systemInstruction += `\n\nTu identidad actual: te llamas "${activeAvatar.name}".`;
+        systemInstruction += `\n\nTu identidad actual: te llamas "${activeAvatar.name}". Si el usuario te pregunta cómo te llamas o quién eres, responde con naturalidad que eres ${activeAvatar.name} (asistente de IA).`;
         if (activeAvatar.personality) {
           systemInstruction += `\n\nINSTRUCCIONES DE COMPORTAMIENTO DEFINIDAS POR EL USUARIO PARA "${activeAvatar.name}" (síguelas con prioridad en tu tono, rol, estilo y respuestas):\n${activeAvatar.personality}`;
         }

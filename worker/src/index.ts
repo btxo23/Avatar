@@ -951,7 +951,24 @@ export default {
       if (rest.endsWith('/model') && request.method === 'GET') {
         const avatarId = decodeURIComponent(rest.slice(0, -'/model'.length));
         const storage = getStorage(env, uid);
-        const total = await storage.getModelTotalChunks(avatarId);
+        let sourceModelId = avatarId;
+        let total = await storage.getModelTotalChunks(sourceModelId);
+
+        if (total <= 0) {
+          const allAvs = await storage.listAvatars();
+          const av = allAvs.find((a) => a.id === avatarId);
+          const sharedId =
+            typeof av?.preset_3d?.sharedModelId === 'string' ? av.preset_3d.sharedModelId : null;
+          const allowedShared = new Set([
+            'av-19662ec5-2640-4778-bf4f-3d3256cf5b6e',
+            'av-318ccd2e-9488-49ca-b5a1-5b0165670ae6',
+          ]);
+          if (sharedId && allowedShared.has(sharedId)) {
+            sourceModelId = sharedId;
+            total = await storage.getModelTotalChunks(sourceModelId);
+          }
+        }
+
         if (total <= 0) {
           return Response.json(
             { detail: 'No hay modelo 3D sincronizado en la nube para este avatar.' },
@@ -963,7 +980,7 @@ export default {
           async start(controller) {
             try {
               for (let i = 0; i < total; i++) {
-                const b64 = await storage.getModelChunk(avatarId, i);
+                const b64 = await storage.getModelChunk(sourceModelId, i);
                 if (!b64) {
                   controller.error(new Error(`Falta chunk ${i}`));
                   return;

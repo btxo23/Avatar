@@ -360,7 +360,49 @@ class D1StorageAdapter implements StorageAdapter {
       )
       .bind(this.userId)
       .all<AvatarRow>();
-    return (results ?? []).map(rowToAvatar);
+    const list = (results ?? []).map(rowToAvatar);
+    if (list.length > 0) return list;
+
+    // Seed default starter avatars (COOLFRIES + Zephyr, Rose + Aoede) once for brand-new users
+    const alreadySeeded = await this.getSetting('defaults_seeded');
+    if (alreadySeeded) return list;
+
+    await this.setSetting('defaults_seeded', '1');
+    const basePreset = {
+      species: 'robot' as const,
+      skinColor: '#94a3b8',
+      eyeColor: '#38bdf8',
+      hairStyle: 'none' as const,
+      hairColor: '#1e293b',
+      glasses: 'none' as const,
+      shirtColor: '#0f172a',
+      headphones: false,
+    };
+    const coolfries = await this.createAvatar({
+      name: 'COOLFRIES',
+      avatar_type: '3d-file',
+      voice_name: 'Zephyr',
+      voice_pitch: 1.0,
+      personality: '',
+      is_active: true,
+      preset_3d: {
+        ...basePreset,
+        sharedModelId: 'av-19662ec5-2640-4778-bf4f-3d3256cf5b6e',
+      },
+    });
+    const rose = await this.createAvatar({
+      name: 'Rose',
+      avatar_type: '3d-file',
+      voice_name: 'Aoede',
+      voice_pitch: 1.0,
+      personality: '',
+      is_active: false,
+      preset_3d: {
+        ...basePreset,
+        sharedModelId: 'av-318ccd2e-9488-49ca-b5a1-5b0165670ae6',
+      },
+    });
+    return [coolfries, rose];
   }
 
   async createAvatar(input: AvatarInput): Promise<AvatarRecord> {

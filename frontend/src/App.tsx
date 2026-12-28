@@ -14,6 +14,7 @@ import {
   Mic,
   MicOff,
   PhoneOff,
+  Sparkles,
 } from 'lucide-react';
 import {
   AuthStatus,
@@ -61,6 +62,7 @@ import {
   AvatarState,
   DEFAULT_MOUTH_CONFIG,
 } from './components/AvatarCanvas';
+import { type AvatarCameraConfig, DEFAULT_PRESET_3D } from './components/Avatar3DCanvas';
 import {
   ConnectionStatus,
   SelectedModel,
@@ -68,13 +70,14 @@ import {
 } from './components/VoiceControls';
 import { ChatPanel, TimelineMessage } from './components/ChatPanel';
 import { ArtifactsPanel, PlanArtifact } from './components/ArtifactsPanel';
+import { GalleryTab } from './components/GalleryTab';
 import {
   PendingWorkspaceAction,
   WorkspaceConfirmModal,
   WorkspaceConnectModal,
 } from './components/WorkspaceModal';
 
-type AppMode = 'talk' | 'avatars' | 'memory';
+type AppMode = 'talk' | 'avatars' | 'gallery' | 'memory';
 const APP_MODE_STORAGE_KEY = 'avatar_app_mode';
 const INCOGNITO_STORAGE_KEY = 'avatar_incognito';
 
@@ -142,7 +145,7 @@ export function App() {
   const [activePlanId, setActivePlanId] = useState<string | null>(null);
   const [activeMode, setActiveMode] = useState<AppMode>(() => {
     const saved = sessionStorage.getItem(APP_MODE_STORAGE_KEY);
-    if (saved === 'avatars' || saved === 'memory') return saved;
+    if (saved === 'avatars' || saved === 'gallery' || saved === 'memory') return saved;
     return 'talk';
   });
   const [immersiveMode, setImmersiveMode] = useState(false);
@@ -577,12 +580,16 @@ export function App() {
               autoReconnectAttemptsRef.current = 0;
               setErrorBanner(null);
               setConnectionStatus('ready');
+              const speakerLabel =
+                (typeof msg.avatarName === 'string' && msg.avatarName) ||
+                activeAvatarNameRef.current ||
+                targetAv?.name;
               setStatusDetail(
                 incognitoRef.current
                   ? 'Listo en Modo Incógnito (no se guardarán recuerdos).'
                   : msg.resumed
                     ? 'Conexión continua activa. Habla cuando quieras.'
-                    : `Listo${targetAv ? ` · Hablando con ${targetAv.name}` : ''}. Habla cuando quieras.`,
+                    : `Listo${speakerLabel ? ` · Hablando con ${speakerLabel}` : ''}. Habla cuando quieras.`,
               );
             } else if (msg.status === 'reconnecting') {
               setConnectionStatus('reconnecting');
@@ -622,7 +629,21 @@ export function App() {
               activeAvatarNameRef.current = p.name;
               setAvatars((prev) => prev.map((a) => ({ ...a, is_active: a.id === p.id })));
               showMemoryToast(`Ahora hablando con ${p.name}`);
-              openLiveWsRef.current?.(p.id);
+              const target = avatarsRef.current.find((a) => a.id === p.id);
+              audioRef.current?.setPlaybackRate(target?.voice_pitch ?? 1.0);
+              audioRef.current?.interrupt();
+              if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                setStatusDetail(`Cambiando a ${p.name}...`);
+                wsRef.current.send(
+                  JSON.stringify({
+                    type: 'switch_avatar',
+                    avatarId: p.id,
+                    voiceName: target?.voice_name,
+                  }),
+                );
+              } else {
+                openLiveWsRef.current?.(p.id);
+              }
             }, 4200);
           } else if (msg.type === 'workspace_action') {
             setPendingWorkspaceAction({
@@ -631,7 +652,7 @@ export function App() {
               args: (msg.args ?? {}) as Record<string, unknown>,
             });
           } else if (msg.type === 'error') {
-            // Only show error if we cannot auto-recover
+            // Only show status hint; server/client auto-recover
             setStatusDetail(msg.message || 'Reconectando sesión de voz...');
           }
         } catch {
@@ -654,17 +675,17 @@ export function App() {
         }
         wsRef.current = null;
 
-        if (ev.code === 1008 || ev.code === 4401) {
+        if (ev.code === 4401) {
           setErrorBanner('Tu sesión expiró. Vuelve a iniciar sesión.');
           setAuth((prev) => ({ ...prev, authenticated: false }));
           void stopVoiceSession(false);
           return;
         }
 
-        // Keep microphone alive & hot-swap WebSocket seamlessly (up to 12 automatic retries)
-        if (audioRef.current && autoReconnectAttemptsRef.current < 12) {
+        // Keep microphone alive & auto-reconnect continuously until the user explicitly stops
+        if (audioRef.current && !intentionalCloseRef.current) {
           autoReconnectAttemptsRef.current += 1;
-          const delay = Math.min(3000, 400 * autoReconnectAttemptsRef.current);
+          const delay = Math.min(4000, 350 * autoReconnectAttemptsRef.current);
           setConnectionStatus('reconnecting');
           setStatusDetail('Manteniendo conexión continua...');
           reconnectTimerRef.current = window.setTimeout(() => {
@@ -673,7 +694,6 @@ export function App() {
           return;
         }
 
-        setErrorBanner('No se pudo mantener la conexión de voz. Revisa tu internet e intenta de nuevo.');
         void stopVoiceSession(false);
       };
     },
@@ -683,6 +703,52 @@ export function App() {
   useEffect(() => {
     openLiveWsRef.current = openLiveWebSocket;
   }, [openLiveWebSocket]);
+
+  // Immediately recover WebSocket if network blipped or mobile tab returned from background
+  useEffect(() => {
+    const wakeIfNeeded = () => {
+      if (intentionalCloseRef.current || !audioRef.current) return;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        autoReconnectAttemptsRef.current = 0;
+        openLiveWsRef.current?.();
+      }
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'visible') wakeIfNeeded();
+    };
+    window.addEventListener('online', wakeIfNeeded);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('online', wakeIfNeeded);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
+
+  const switchActiveSpeakerOnLiveWs = useCallback(
+    (targetId: string, overrideVoice?: string) => {
+      if (intentionalCloseRef.current || !audioRef.current) return;
+      const targetAv = avatarsRef.current.find((a) => a.id === targetId) ?? null;
+      audioRef.current.setPlaybackRate(targetAv?.voice_pitch ?? 1.0);
+      audioRef.current.interrupt();
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        setStatusDetail(
+          targetAv ? `Cambiando a ${targetAv.name}...` : 'Cambiando de orador...',
+        );
+        ws.send(
+          JSON.stringify({
+            type: 'switch_avatar',
+            avatarId: targetId,
+            voiceName: overrideVoice || targetAv?.voice_name,
+          }),
+        );
+      } else {
+        openLiveWsRef.current?.(targetId);
+      }
+    },
+    [],
+  );
 
   const executePendingAvatarSwitch = useCallback(() => {
     const pending = pendingSwitchAvatarRef.current;
@@ -697,9 +763,9 @@ export function App() {
     activeAvatarNameRef.current = pending.name;
     setAvatars((prev) => prev.map((a) => ({ ...a, is_active: a.id === pending.id })));
     showMemoryToast(`Ahora hablando con ${pending.name}`);
-    // Hot-swap ONLY the WebSocket so mic stays warm and Avatar 2 listens immediately!
-    openLiveWsRef.current?.(pending.id);
-  }, [showMemoryToast]);
+    // Switch speaker OVER the same persistent WebSocket (zero disconnect, mic stays live!)
+    switchActiveSpeakerOnLiveWs(pending.id);
+  }, [showMemoryToast, switchActiveSpeakerOnLiveWs]);
 
   const startVoiceSession = useCallback(async () => {
     setErrorBanner(null);
@@ -763,10 +829,13 @@ export function App() {
           prev.map((a) => (a.id === activeAvatar.id ? { ...a, voice_name: voice } : a)),
         );
         void updateAvatar(activeAvatar.id, { voice_name: voice }).catch(() => {});
+        if (audioRef.current && !intentionalCloseRef.current) {
+          switchActiveSpeakerOnLiveWs(activeAvatar.id, voice);
+        }
       }
       void saveSettings({ live_voice: voice }).catch(() => {});
     },
-    [activeAvatar],
+    [activeAvatar, switchActiveSpeakerOnLiveWs],
   );
 
   const handleToggleVoice = useCallback(() => {
@@ -1044,6 +1113,37 @@ export function App() {
     [pendingWorkspaceAction, showMemoryToast],
   );
 
+  const cameraSaveTimerRef = useRef<number | null>(null);
+  const handleChangeCameraConfig = useCallback((cam: AvatarCameraConfig) => {
+    const targetId = activeAvatarIdRef.current;
+    if (!targetId) return;
+    let nextPreset: AvatarRecord['preset_3d'] = null;
+    setAvatars((prev) =>
+      prev.map((a) => {
+        if (a.id !== targetId) return a;
+        const merged = {
+          ...DEFAULT_PRESET_3D,
+          ...(a.preset_3d ?? {}),
+          camera: cam,
+        };
+        nextPreset = merged;
+        return { ...a, preset_3d: merged };
+      }),
+    );
+    if (cameraSaveTimerRef.current !== null) {
+      window.clearTimeout(cameraSaveTimerRef.current);
+    }
+    cameraSaveTimerRef.current = window.setTimeout(() => {
+      const currentAv = avatarsRef.current.find((a) => a.id === targetId);
+      const presetToSave = nextPreset ?? {
+        ...DEFAULT_PRESET_3D,
+        ...(currentAv?.preset_3d ?? {}),
+        camera: cam,
+      };
+      void updateAvatar(targetId, { preset_3d: presetToSave }).catch(() => {});
+    }, 450);
+  }, []);
+
   const handleSaveAvatar = useCallback(
     async (
       existingId: string | null,
@@ -1071,28 +1171,80 @@ export function App() {
         setActiveModelBuffer(pendingGlbBuffer);
       }
       setActiveAvatarId(saved.id);
+      activeAvatarIdRef.current = saved.id;
+      activeAvatarNameRef.current = saved.name;
       setLiveVoice(saved.voice_name);
+      if (audioRef.current && !intentionalCloseRef.current) {
+        switchActiveSpeakerOnLiveWs(saved.id, saved.voice_name);
+      }
     },
-    [],
+    [switchActiveSpeakerOnLiveWs],
   );
 
-  const handleActivateAvatar = useCallback(async (id: string) => {
-    setActiveAvatarId(id);
-    activeAvatarIdRef.current = id;
-    setAvatars((prev) => {
-      const target = prev.find((a) => a.id === id);
-      if (target) {
-        setLiveVoice(target.voice_name);
-        activeAvatarNameRef.current = target.name;
+  const handleApplyFromGallery = useCallback(
+    async (mode: 'new' | 'replace', itemName: string, vrmBuffer: ArrayBuffer) => {
+      if (mode === 'replace' && activeAvatar) {
+        await handleSaveAvatar(
+          activeAvatar.id,
+          {
+            name: activeAvatar.name,
+            avatar_type: '3d-file',
+            image_data: null,
+            preset_3d: {
+              ...DEFAULT_PRESET_3D,
+              ...(activeAvatar.preset_3d ?? {}),
+              species: 'robot',
+            },
+            voice_name: activeAvatar.voice_name,
+            voice_pitch: activeAvatar.voice_pitch,
+            personality: activeAvatar.personality,
+            is_active: true,
+          },
+          vrmBuffer,
+        );
+      } else {
+        await handleSaveAvatar(
+          null,
+          {
+            name: itemName,
+            avatar_type: '3d-file',
+            image_data: null,
+            preset_3d: { ...DEFAULT_PRESET_3D, species: 'robot' },
+            voice_name: 'Aoede',
+            voice_pitch: 1.0,
+            personality: '',
+            is_active: true,
+          },
+          vrmBuffer,
+        );
       }
-      return prev.map((a) => ({ ...a, is_active: a.id === id }));
-    });
-    await activateAvatar(id).catch(() => {});
-    // If currently on a live voice call, hot-swap seamlessly to the newly selected avatar
-    if (audioRef.current && !intentionalCloseRef.current) {
-      openLiveWsRef.current?.(id);
-    }
-  }, []);
+      setActiveMode('talk');
+    },
+    [activeAvatar, handleSaveAvatar],
+  );
+
+  const handleActivateAvatar = useCallback(
+    async (id: string) => {
+      setActiveAvatarId(id);
+      activeAvatarIdRef.current = id;
+      let targetVoice: string | undefined;
+      setAvatars((prev) => {
+        const target = prev.find((a) => a.id === id);
+        if (target) {
+          targetVoice = target.voice_name;
+          setLiveVoice(target.voice_name);
+          activeAvatarNameRef.current = target.name;
+        }
+        return prev.map((a) => ({ ...a, is_active: a.id === id }));
+      });
+      await activateAvatar(id).catch(() => {});
+      // Switch speaker OVER the same persistent WebSocket — zero disconnect, mic stays live!
+      if (audioRef.current && !intentionalCloseRef.current) {
+        switchActiveSpeakerOnLiveWs(id, targetVoice);
+      }
+    },
+    [switchActiveSpeakerOnLiveWs],
+  );
 
   const handleDeleteAvatar = useCallback(async (id: string) => {
     await deleteAvatar(id);
@@ -1163,6 +1315,7 @@ export function App() {
   }> = [
     { id: 'talk', label: 'Hablar', icon: Bot },
     { id: 'avatars', label: 'Avatares', icon: Users, badge: avatars.length || undefined },
+    { id: 'gallery', label: 'Galería', icon: Sparkles },
     { id: 'memory', label: 'Memoria', icon: Brain, badge: memories.length || undefined },
   ];
 
@@ -1397,6 +1550,7 @@ export function App() {
                     onUploadImage={(dataUrl) => void handleUploadAvatar(dataUrl)}
                     onResetImage={() => void handleResetAvatar()}
                     onChangeMouthConfig={handleChangeMouthConfig}
+                    onCameraChange={handleChangeCameraConfig}
                     emotion={avatarEmotion}
                   />
                 </div>
@@ -1438,7 +1592,7 @@ export function App() {
             </div>
           )}
 
-          {/* MODE 2: ESTUDIO DE AVATARES (Full-Screen Game-Style Creator) */}
+          {/* MODE 2: ESTUDIO DE AVATARES (Voice, Behavior, Camera Angle & Robot Customizer) */}
           {activeMode === 'avatars' && (
             <div className="h-full min-h-0">
               <ArtifactsPanel
@@ -1464,11 +1618,22 @@ export function App() {
                 onActivateAvatar={handleActivateAvatar}
                 onDeleteAvatar={handleDeleteAvatar}
                 onUseAvatarNow={() => setActiveMode('talk')}
+                onOpenGallery={() => setActiveMode('gallery')}
               />
             </div>
           )}
 
-          {/* MODE 3: MEMORIA Y AJUSTES (Privacy, Workspace & Cloud Memories) */}
+          {/* MODE 3: GALERÍA 3D DEDICADA (Full-Screen Open Source VRM Catalog) */}
+          {activeMode === 'gallery' && (
+            <div className="h-full min-h-0">
+              <GalleryTab
+                activeAvatar={activeAvatar}
+                onApplyFromGallery={handleApplyFromGallery}
+              />
+            </div>
+          )}
+
+          {/* MODE 4: MEMORIA Y AJUSTES (Privacy, Workspace & Cloud Memories) */}
           {activeMode === 'memory' && (
             <div className="flex h-full min-h-0 flex-col gap-4">
               {/* Compact Settings & Connections Bar */}
@@ -1550,7 +1715,7 @@ export function App() {
         {/* Mobile Bottom Navigation Bar */}
         <nav
           aria-label="Navegación móvil"
-          className="fixed right-0 bottom-0 left-0 z-30 grid grid-cols-3 border-t border-slate-800/90 bg-slate-950/95 px-2 py-1.5 backdrop-blur lg:hidden"
+          className="fixed right-0 bottom-0 left-0 z-30 grid grid-cols-4 border-t border-slate-800/90 bg-slate-950/95 px-2 py-1.5 backdrop-blur lg:hidden"
         >
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -1611,6 +1776,7 @@ export function App() {
               mouthConfig={activeAvatar?.mouth_config ?? avatarMouth}
               preset3d={activeAvatar?.preset_3d ?? null}
               modelBuffer={activeModelBuffer}
+              onCameraChange={handleChangeCameraConfig}
               emotion={avatarEmotion}
             />
           </div>

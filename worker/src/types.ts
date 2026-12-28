@@ -83,6 +83,7 @@ export interface AvatarPreset3D {
     rotY: number;
     rotX: number;
   };
+  sharedModelId?: string;
 }
 
 export interface AvatarRecord {

@@ -175,58 +175,80 @@ export async function handleLiveWebSocket(
     );
   }
 
-  const chileNow = new Date().toLocaleString('es-CL', {
-    timeZone: 'America/Santiago',
-    dateStyle: 'full',
-    timeStyle: 'short',
-  });
-  let effectiveVoiceInstruction = `${VOICE_SYSTEM_INSTRUCTION}\n\nFecha y hora actual en Chile (America/Santiago): ${chileNow}.`;
-  let savedVoice: string | null = null;
+  let effectiveVoiceInstruction = '';
   let allAvatars: import('./types').AvatarRecord[] = [];
+  let cachedMemoriesPrompt = '';
+  let memoriesLoaded = false;
 
-  if (env.DB) {
-    try {
-      const storage = getStorage(env, userId);
-      allAvatars = await storage.listAvatars();
-      const activeAvatar =
-        (avatarId ? allAvatars.find((a) => a.id === avatarId) : null) ??
-        allAvatars.find((a) => a.is_active) ??
-        allAvatars[0] ??
-        null;
+  const liveModel = env.GEMINI_LIVE_MODEL || 'gemini-live-1';
+  let liveVoice = ALLOWED_LIVE_VOICES.has((voiceChoice || env.GEMINI_LIVE_VOICE || 'Aoede').trim())
+    ? (voiceChoice || env.GEMINI_LIVE_VOICE || 'Aoede').trim()
+    : 'Aoede';
+  let currentAvatarName = 'Asistente';
 
-      if (activeAvatar) {
-        savedVoice = activeAvatar.voice_name;
-        effectiveVoiceInstruction += `\n\nTu identidad de orador actual: te llamas "${activeAvatar.name}".`;
-        if (activeAvatar.personality) {
-          effectiveVoiceInstruction += `\n\nINSTRUCCIONES DE COMPORTAMIENTO DEFINIDAS POR EL USUARIO PARA "${activeAvatar.name}" (síguelas con prioridad en tu tono, rol, estilo y acciones):\n${activeAvatar.personality}`;
+  const loadAvatarProfile = async (
+    targetAvatarId?: string | null,
+    targetVoice?: string | null,
+  ): Promise<void> => {
+    const chileNow = new Date().toLocaleString('es-CL', {
+      timeZone: 'America/Santiago',
+      dateStyle: 'full',
+      timeStyle: 'short',
+    });
+    let instruction = `${VOICE_SYSTEM_INSTRUCTION}\n\nFecha y hora actual en Chile (America/Santiago): ${chileNow}.`;
+    let savedVoice: string | null = null;
+
+    if (env.DB) {
+      try {
+        const storage = getStorage(env, userId);
+        allAvatars = await storage.listAvatars();
+        const activeAvatar =
+          (targetAvatarId ? allAvatars.find((a) => a.id === targetAvatarId) : null) ??
+          allAvatars.find((a) => a.is_active) ??
+          allAvatars[0] ??
+          null;
+
+        if (activeAvatar) {
+          savedVoice = activeAvatar.voice_name;
+          currentAvatarName = activeAvatar.name;
+          instruction += `\n\nTu identidad de orador actual: te llamas "${activeAvatar.name}". Si el usuario te pregunta cómo te llamas o quién eres, responde con naturalidad que eres ${activeAvatar.name} (asistente de IA).`;
+          if (activeAvatar.personality) {
+            instruction += `\n\nINSTRUCCIONES DE COMPORTAMIENTO DEFINIDAS POR EL USUARIO PARA "${activeAvatar.name}" (síguelas con prioridad en tu tono, rol, estilo y acciones):\n${activeAvatar.personality}`;
+          }
+        } else {
+          savedVoice = await storage.getSetting('live_voice');
         }
-      } else {
-        savedVoice = await storage.getSetting('live_voice');
-      }
 
-      if (allAvatars.length > 1) {
-        const roster = allAvatars
-          .map((a, idx) => `#${idx + 1} ${a.name} (voz ${a.voice_name})`)
-          .join(', ');
-        effectiveVoiceInstruction += `\nOradores disponibles si el usuario pide cambiar de avatar (usa cambiar_avatar): ${roster}.`;
-      }
+        if (allAvatars.length > 1) {
+          const roster = allAvatars
+            .map((a, idx) => `#${idx + 1} ${a.name} (voz ${a.voice_name})`)
+            .join(', ');
+          instruction += `\nOradores disponibles si el usuario pide cambiar de avatar (usa cambiar_avatar): ${roster}.`;
+        }
 
-      if (!incognito) {
-        const memories = await storage.listMemories(35);
-        effectiveVoiceInstruction += formatMemoriesForPrompt(memories);
+        if (!incognito) {
+          if (!memoriesLoaded) {
+            const memories = await storage.listMemories(35);
+            cachedMemoriesPrompt = formatMemoriesForPrompt(memories);
+            memoriesLoaded = true;
+          }
+          instruction += cachedMemoriesPrompt;
+        }
+      } catch {
+        // non-fatal
       }
-    } catch {
-      // non-fatal
     }
-  }
+
+    effectiveVoiceInstruction = instruction;
+    const requestedVoice = (targetVoice || savedVoice || env.GEMINI_LIVE_VOICE || 'Aoede').trim();
+    liveVoice = ALLOWED_LIVE_VOICES.has(requestedVoice) ? requestedVoice : 'Aoede';
+  };
+
+  await loadAvatarProfile(avatarId, voiceChoice);
 
   const pair = new WebSocketPair();
   const [clientWs, serverWs] = Object.values(pair);
   serverWs.accept();
-
-  const liveModel = env.GEMINI_LIVE_MODEL || 'gemini-live-1';
-  const requestedVoice = (voiceChoice || savedVoice || env.GEMINI_LIVE_VOICE || 'Aoede').trim();
-  const liveVoice = ALLOWED_LIVE_VOICES.has(requestedVoice) ? requestedVoice : 'Aoede';
 
   let plannerModel: PlannerModelId = resolvePlannerModel(initialPlannerChoice ?? undefined);
   let upstreamWs: WebSocket | null = null;
@@ -235,6 +257,7 @@ export async function handleLiveWebSocket(
   let browserClosed = false;
   let reconnecting = false;
   let upstreamRetries = 0;
+  const pendingPcmQueue: ArrayBuffer[] = [];
 
   const activePlans = new Map<string, AbortController>();
 
@@ -402,6 +425,7 @@ export async function handleLiveWebSocket(
     ws.send(JSON.stringify(setupPayload));
 
     ws.addEventListener('message', async (event: MessageEvent) => {
+      if (upstreamWs !== ws) return;
       try {
         const raw =
           typeof event.data === 'string'
@@ -417,11 +441,32 @@ export async function handleLiveWebSocket(
           upstreamReady = true;
           reconnecting = false;
           upstreamRetries = 0;
+          // Flush any brief PCM chunks captured during the ~250ms handoff
+          while (pendingPcmQueue.length > 0 && upstreamWs === ws && upstreamReady) {
+            const chunk = pendingPcmQueue.shift();
+            if (!chunk) break;
+            try {
+              ws.send(
+                JSON.stringify({
+                  realtimeInput: {
+                    audio: {
+                      mimeType: 'audio/pcm;rate=16000',
+                      data: arrayBufferToBase64(chunk),
+                    },
+                  },
+                }),
+              );
+            } catch {
+              break;
+            }
+          }
           safeSendJson(serverWs, {
             type: 'status',
             status: 'ready',
             model: liveModel,
             planner_model: plannerModel,
+            avatarName: currentAvatarName,
+            voice: liveVoice,
             resumed: isResume,
           });
           return;
@@ -576,20 +621,25 @@ export async function handleLiveWebSocket(
     });
 
     ws.addEventListener('close', (ev: CloseEvent) => {
-      if (reconnecting || browserClosed) return;
+      // Ignore stale close events from a previous upstream socket replaced by switch_avatar or goAway
+      if (upstreamWs !== ws || reconnecting || browserClosed) return;
       upstreamReady = false;
 
-      // Transparent server-side recovery so the user never gets disconnected or has to press Talk again
-      const isFatalAuthOrPolicy = ev.code === 1008 || ev.code === 4401;
-      if (!isFatalAuthOrPolicy && upstreamRetries < 6) {
+      // Transparent server-side recovery so the browser WebSocket NEVER drops.
+      // Even on 1008 (stale resumption handle / transient Live policy), clear handle and reopen cleanly.
+      const isFatalAuth = ev.code === 4401;
+      if (!isFatalAuth && upstreamRetries < 8) {
         reconnecting = true;
         upstreamRetries += 1;
+        if (ev.code === 1008 || upstreamRetries >= 2) {
+          resumptionHandle = null;
+        }
         safeSendJson(serverWs, {
           type: 'status',
           status: 'reconnecting',
           detail: 'Manteniendo conexión de voz...',
         });
-        const delay = Math.min(2500, 350 * upstreamRetries);
+        const delay = Math.min(2000, 250 * upstreamRetries);
         setTimeout(() => {
           if (browserClosed) return;
           void connectUpstream(Boolean(resumptionHandle)).catch(() => {
@@ -619,7 +669,7 @@ export async function handleLiveWebSocket(
 
     ws.addEventListener('error', () => {
       // Let close handler transparently auto-reconnect without alarming the user
-      if (reconnecting || browserClosed) return;
+      if (upstreamWs !== ws || reconnecting || browserClosed) return;
     });
   };
 
@@ -641,6 +691,12 @@ export async function handleLiveWebSocket(
         } catch {
           // ignore if reconnecting
         }
+      } else {
+        // Keep last ~1.5s of PCM audio while swapping avatar/reconnecting so no words are lost
+        pendingPcmQueue.push(event.data);
+        if (pendingPcmQueue.length > 15) {
+          pendingPcmQueue.shift();
+        }
       }
       return;
     }
@@ -656,9 +712,37 @@ export async function handleLiveWebSocket(
           name?: string;
           status?: string;
           detail?: string;
+          avatarId?: string;
+          voiceName?: string;
         };
         if (msg.type === 'ping') {
           safeSendJson(serverWs, { type: 'pong' });
+          return;
+        }
+        if (msg.type === 'switch_avatar') {
+          void (async () => {
+            if (browserClosed) return;
+            reconnecting = true;
+            upstreamReady = false;
+            resumptionHandle = null;
+            upstreamRetries = 0;
+            pendingPcmQueue.length = 0;
+            const prevWs = upstreamWs;
+            upstreamWs = null;
+            if (prevWs) {
+              try {
+                prevWs.close(1000, 'Switch avatar');
+              } catch {
+                // ignore
+              }
+            }
+            await loadAvatarProfile(msg.avatarId ?? null, msg.voiceName ?? null);
+            if (!browserClosed) {
+              await connectUpstream(false);
+            }
+          })().catch(() => {
+            reconnecting = false;
+          });
           return;
         }
         if (msg.type === 'set_planner_model' && msg.model) {

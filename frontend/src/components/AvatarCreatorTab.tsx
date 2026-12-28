@@ -1,4 +1,4 @@
-import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, useEffect, useRef, useState } from 'react';
 import {
   Plus,
   Trash2,
@@ -10,7 +10,6 @@ import {
   VolumeX,
   Play,
   Loader2,
-  Search,
   Sparkles,
   Bot,
   MessageCircle,
@@ -18,7 +17,6 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import {
-  getApiBaseUrl,
   type AvatarPreset3D,
   type AvatarRecord,
   type AvatarType,
@@ -45,27 +43,10 @@ interface AvatarCreatorTabProps {
   onActivateAvatar: (id: string) => Promise<void>;
   onDeleteAvatar: (id: string) => Promise<void>;
   onUseNow?: () => void;
+  onOpenGallery?: () => void;
 }
 
-type StudioTab = 'catalogo' | 'robot' | 'voz' | 'comportamiento';
-
-interface OsaCollection {
-  id: string;
-  name: string;
-  license?: string;
-  avatar_data_file: string;
-}
-
-interface OsaAvatarItem {
-  id: string;
-  name: string;
-  description?: string;
-  thumbnail_url?: string;
-  model_file_url?: string;
-  format?: string;
-}
-
-const OSA_RAW_BASE = 'https://raw.githubusercontent.com/ToxSam/open-source-avatars/main/data';
+type StudioTab = 'voz' | 'comportamiento' | 'robot';
 
 const CHASSIS_SWATCHES = ['#94a3b8', '#e2e8f0', '#475569', '#1e293b', '#38bdf8', '#a78bfa', '#f59e0b', '#ef4444'];
 const LED_SWATCHES = ['#38bdf8', '#22d3ee', '#34d399', '#a855f7', '#f43f5e', '#facc15', '#fb923c', '#ffffff'];
@@ -98,6 +79,18 @@ function compressImageToDataUrl(file: File, maxSize = 384): Promise<string> {
   });
 }
 
+function buildIsolatedPreset(av: AvatarRecord | null): AvatarPreset3D {
+  return {
+    ...DEFAULT_PRESET_3D,
+    ...(av?.preset_3d ?? {}),
+    species: 'robot',
+    camera: {
+      ...DEFAULT_CAMERA_CONFIG,
+      ...(av?.preset_3d?.camera ?? {}),
+    },
+  };
+}
+
 export function AvatarCreatorTab({
   avatars,
   activeAvatarId,
@@ -105,19 +98,18 @@ export function AvatarCreatorTab({
   onActivateAvatar,
   onDeleteAvatar,
   onUseNow,
+  onOpenGallery,
 }: AvatarCreatorTabProps) {
   const initial = avatars.find((a) => a.id === activeAvatarId) ?? avatars[0] ?? null;
   const [editingId, setEditingId] = useState<string | null>(initial?.id ?? null);
-  const [subTab, setSubTab] = useState<StudioTab>('catalogo');
+  const [subTab, setSubTab] = useState<StudioTab>(
+    initial?.avatar_type === '3d-custom' ? 'robot' : 'voz',
+  );
 
   const [name, setName] = useState(initial?.name ?? 'Avatar 1');
   const [avatarType, setAvatarType] = useState<AvatarType>(initial?.avatar_type ?? '3d-custom');
   const [imageData, setImageData] = useState<string | null>(initial?.image_data ?? null);
-  const [preset3d, setPreset3d] = useState<AvatarPreset3D>({
-    ...DEFAULT_PRESET_3D,
-    ...(initial?.preset_3d ?? {}),
-    species: 'robot',
-  });
+  const [preset3d, setPreset3d] = useState<AvatarPreset3D>(() => buildIsolatedPreset(initial));
   const [voiceName, setVoiceName] = useState(initial?.voice_name ?? 'Aoede');
   const [voicePitch, setVoicePitch] = useState(initial?.voice_pitch ?? 1.0);
   const [personality, setPersonality] = useState(initial?.personality ?? '');
@@ -129,17 +121,6 @@ export function AvatarCreatorTab({
   const [previewingVoice, setPreviewingVoice] = useState(false);
   const [talkPreviewOn, setTalkPreviewOn] = useState(true);
   const [previewTalk, setPreviewTalk] = useState(0);
-
-  // Open Source Avatars (CC0 / Open-Source VRM) Catalog state
-  const [collections, setCollections] = useState<OsaCollection[]>([]);
-  const [activeCollectionId, setActiveCollectionId] = useState<string>('100avatars-r1');
-  const [catalogItems, setCatalogItems] = useState<OsaAvatarItem[]>([]);
-  const [catalogLoading, setCatalogLoading] = useState(false);
-  const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [catalogSearch, setCatalogSearch] = useState('');
-  const [visibleCount, setVisibleCount] = useState(24);
-  const [downloadingId, setDownloadingId] = useState<string | null>(null);
-  const [selectedCatalogId, setSelectedCatalogId] = useState<string | null>(null);
 
   const glbInputRef = useRef<HTMLInputElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
@@ -163,85 +144,17 @@ export function AvatarCreatorTab({
     }
   }, [editingId, avatarType, glbBuffer]);
 
-  // Load Open Source Avatars collections list once
-  useEffect(() => {
-    let cancelled = false;
-    fetch(`${OSA_RAW_BASE}/projects.json`)
-      .then((r) => {
-        if (!r.ok) throw new Error('No se pudo cargar el catálogo 3D.');
-        return r.json() as Promise<OsaCollection[]>;
-      })
-      .then((list) => {
-        if (cancelled) return;
-        const valid = list.filter((c) => Boolean(c.avatar_data_file));
-        setCollections(valid);
-        if (valid.length > 0 && !valid.some((c) => c.id === activeCollectionId)) {
-          setActiveCollectionId(valid[0].id);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setCatalogError('No se pudo conectar con Open Source Avatars.');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // Load avatars for the active collection
-  useEffect(() => {
-    const col = collections.find((c) => c.id === activeCollectionId);
-    if (!col) return;
-    let cancelled = false;
-    setCatalogLoading(true);
-    setCatalogError(null);
-    setVisibleCount(24);
-    fetch(`${OSA_RAW_BASE}/${col.avatar_data_file}`)
-      .then((r) => {
-        if (!r.ok) throw new Error('Error al cargar colección.');
-        return r.json() as Promise<OsaAvatarItem[]>;
-      })
-      .then((items) => {
-        if (cancelled) return;
-        const vrms = items.filter(
-          (it) =>
-            Boolean(it.model_file_url) &&
-            (!it.format || it.format.toUpperCase() === 'VRM' || it.model_file_url!.endsWith('.vrm')),
-        );
-        setCatalogItems(vrms);
-      })
-      .catch(() => {
-        if (!cancelled) setCatalogError('No se pudo cargar esta colección.');
-      })
-      .finally(() => {
-        if (!cancelled) setCatalogLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [collections, activeCollectionId]);
-
-  const filteredCatalog = useMemo(() => {
-    const q = catalogSearch.trim().toLowerCase();
-    if (!q) return catalogItems;
-    return catalogItems.filter(
-      (it) =>
-        it.name.toLowerCase().includes(q) ||
-        (it.description && it.description.toLowerCase().includes(q)),
-    );
-  }, [catalogItems, catalogSearch]);
-
   function loadAvatarIntoEditor(av: AvatarRecord) {
     setEditingId(av.id);
     setName(av.name);
     setAvatarType(av.avatar_type === 'svg' ? '3d-custom' : av.avatar_type);
     setImageData(av.image_data);
-    setPreset3d({ ...DEFAULT_PRESET_3D, ...(av.preset_3d ?? {}), species: 'robot' });
+    setPreset3d(buildIsolatedPreset(av));
     setVoiceName(av.voice_name);
     setVoicePitch(av.voice_pitch);
     setPersonality(av.personality);
     setGlbBuffer(null);
     setGlbName(null);
-    setSelectedCatalogId(null);
   }
 
   function startNewAvatar() {
@@ -249,40 +162,13 @@ export function AvatarCreatorTab({
     setName(`Avatar ${avatars.length + 1}`);
     setAvatarType('3d-custom');
     setImageData(null);
-    setPreset3d({ ...DEFAULT_PRESET_3D });
+    setPreset3d({ ...DEFAULT_PRESET_3D, camera: { ...DEFAULT_CAMERA_CONFIG } });
     setVoiceName('Aoede');
     setVoicePitch(1.0);
     setPersonality('');
     setGlbBuffer(null);
     setGlbName(null);
-    setSelectedCatalogId(null);
-    setSubTab('catalogo');
-  }
-
-  async function handleSelectCatalogVrm(item: OsaAvatarItem) {
-    if (!item.model_file_url || downloadingId) return;
-    setDownloadingId(item.id);
-    setCatalogError(null);
-    try {
-      const base = getApiBaseUrl();
-      const res = await fetch(
-        `${base}/api/vrm-proxy?url=${encodeURIComponent(item.model_file_url)}`,
-        { credentials: 'include' },
-      );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const buf = await res.arrayBuffer();
-      setGlbBuffer(buf);
-      setGlbName(`${item.name}.vrm`);
-      setAvatarType('3d-file');
-      setSelectedCatalogId(item.id);
-      if (!editingId || name.startsWith('Avatar ')) {
-        setName(item.name);
-      }
-    } catch {
-      setCatalogError(`No se pudo descargar "${item.name}". Prueba otro modelo del catálogo.`);
-    } finally {
-      setDownloadingId(null);
-    }
+    setSubTab('robot');
   }
 
   async function handleGlbUpload(e: ChangeEvent<HTMLInputElement>) {
@@ -293,7 +179,6 @@ export function AvatarCreatorTab({
     setGlbBuffer(buf);
     setGlbName(file.name);
     setAvatarType('3d-file');
-    setSelectedCatalogId(null);
   }
 
   async function handlePhotoUpload(e: ChangeEvent<HTMLInputElement>) {
@@ -303,7 +188,6 @@ export function AvatarCreatorTab({
     const dataUrl = await compressImageToDataUrl(file);
     setImageData(dataUrl);
     setAvatarType('image');
-    setSelectedCatalogId(null);
   }
 
   async function handleSave(andUseNow: boolean) {
@@ -393,12 +277,23 @@ export function AvatarCreatorTab({
             <span>Nuevo avatar</span>
           </button>
         </div>
+
+        {onOpenGallery && (
+          <button
+            type="button"
+            onClick={onOpenGallery}
+            className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/40 bg-cyan-500/10 px-3 py-1 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/20"
+          >
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Explorar Galería 3D</span>
+          </button>
+        )}
       </div>
 
-      {/* Main Studio Area: Live 360° Stage (Left) + Spacious RPG Catalog / Robot / Voice / Behavior (Right) */}
+      {/* Main Studio Area: Live 360° Stage (Left) + Voice / Behavior / Robot (Right) */}
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Left: Interactive 360° Stage + Live Camera Distance/Angle Controls */}
-        <div className="flex flex-col items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-gradient-to-b from-slate-900 via-slate-950 to-slate-950 p-3.5 lg:col-span-4">
+        <div className="flex flex-col items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-gradient-to-b from-slate-900 via-slate-950 to-slate-950 p-3.5 lg:col-span-5">
           <div className="flex w-full items-center justify-between text-[11px] text-slate-400">
             <span className="truncate font-medium text-slate-200">{name || 'Vista previa'}</span>
             <button
@@ -416,13 +311,6 @@ export function AvatarCreatorTab({
           </div>
 
           <div className="relative my-1 flex items-center justify-center">
-            {downloadingId && (
-              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 rounded-full bg-slate-950/80 backdrop-blur-sm">
-                <Loader2 className="h-7 w-7 animate-spin text-cyan-400" />
-                <span className="text-[11px] font-medium text-cyan-200">Cargando VRM 3D...</span>
-              </div>
-            )}
-
             {avatarType === 'image' && imageData ? (
               <img
                 src={imageData}
@@ -602,15 +490,14 @@ export function AvatarCreatorTab({
           />
         </div>
 
-        {/* Right: 4 Clean Sub-Tabs (Catálogo 3D RPG, Robot Clásico, Voz, Comportamiento) */}
-        <div className="flex min-h-0 flex-col gap-3 lg:col-span-8">
-          <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-800 bg-slate-950/70 p-1 text-[11px] sm:grid-cols-4">
+        {/* Right: 3 Clean Sub-Tabs (Voz, Comportamiento, Robot) */}
+        <div className="flex min-h-0 flex-col gap-3 lg:col-span-7">
+          <div className="grid grid-cols-3 gap-1 rounded-xl border border-slate-800 bg-slate-950/70 p-1 text-[11px]">
             {(
               [
-                ['catalogo', 'Catálogo 3D'],
-                ['robot', 'Robot'],
                 ['voz', 'Voz'],
                 ['comportamiento', 'Comportamiento'],
+                ['robot', 'Robot 3D'],
               ] as [StudioTab, string][]
             ).map(([id, label]) => (
               <button
@@ -629,138 +516,7 @@ export function AvatarCreatorTab({
           </div>
 
           <div className="flex-1 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/50 p-3.5 text-xs">
-            {/* TAB 1: REAL 3D VRM CATALOG (Open Source Avatars CC0/Open-Source) */}
-            {subTab === 'catalogo' && (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-cyan-200">
-                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Modelos 3D VRM reales (Open Source, $0)</span>
-                  </div>
-                  <div className="relative flex-1 sm:max-w-52">
-                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
-                    <input
-                      value={catalogSearch}
-                      onChange={(e) => setCatalogSearch(e.target.value)}
-                      placeholder="Buscar: cyber, devil, cat..."
-                      className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1 pr-2.5 pl-8 text-[11px] text-slate-100 outline-none focus:border-cyan-400"
-                    />
-                  </div>
-                </div>
-
-                {/* Collection Pills */}
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                  {collections.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => setActiveCollectionId(c.id)}
-                      className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-medium transition ${
-                        activeCollectionId === c.id
-                          ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
-                          : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-slate-200'
-                      }`}
-                    >
-                      {c.name}
-                    </button>
-                  ))}
-                </div>
-
-                {catalogError && (
-                  <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
-                    {catalogError}
-                  </p>
-                )}
-
-                {catalogLoading ? (
-                  <div className="flex items-center justify-center gap-2 py-12 text-slate-400">
-                    <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
-                    <span>Cargando galería 3D...</span>
-                  </div>
-                ) : (
-                  <>
-                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-                      {filteredCatalog.slice(0, visibleCount).map((item) => {
-                        const isPicked = selectedCatalogId === item.id;
-                        const isBusy = downloadingId === item.id;
-                        const rawThumb = item.thumbnail_url || '';
-                        const ipfsAlt = rawThumb.includes('dweb.link/ipfs/')
-                          ? rawThumb.replace('https://dweb.link/ipfs/', 'https://ipfs.io/ipfs/')
-                          : rawThumb;
-                        const primaryThumb = rawThumb
-                          ? `https://wsrv.nl/?url=${encodeURIComponent(ipfsAlt)}&w=240&h=240&fit=cover&output=webp&q=75`
-                          : '';
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            disabled={Boolean(downloadingId)}
-                            onClick={() => void handleSelectCatalogVrm(item)}
-                            className={`group relative flex flex-col overflow-hidden rounded-xl border text-left transition ${
-                              isPicked
-                                ? 'border-cyan-400 bg-cyan-500/15 ring-1 ring-cyan-400/50'
-                                : 'border-slate-800 bg-slate-900/90 hover:border-cyan-500/50'
-                            }`}
-                          >
-                            <div className="relative aspect-square w-full overflow-hidden bg-slate-900">
-                              {primaryThumb ? (
-                                <img
-                                  src={primaryThumb}
-                                  data-step="0"
-                                  onError={(e) => {
-                                    const img = e.currentTarget;
-                                    const step = Number(img.dataset.step || '0');
-                                    if (step === 0 && ipfsAlt) {
-                                      img.dataset.step = '1';
-                                      img.src = ipfsAlt;
-                                    } else if (step === 1 && rawThumb && rawThumb !== ipfsAlt) {
-                                      img.dataset.step = '2';
-                                      img.src = rawThumb;
-                                    } else {
-                                      img.style.display = 'none';
-                                    }
-                                  }}
-                                  alt={item.name}
-                                  loading="lazy"
-                                  decoding="async"
-                                  className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
-                                />
-                              ) : (
-                                <div className="flex h-full w-full items-center justify-center text-slate-600">
-                                  <Bot className="h-8 w-8" />
-                                </div>
-                              )}
-                              {isBusy && (
-                                <div className="absolute inset-0 flex items-center justify-center bg-slate-950/75">
-                                  <Loader2 className="h-5 w-5 animate-spin text-cyan-400" />
-                                </div>
-                              )}
-                            </div>
-                            <div className="px-2 py-1.5">
-                              <div className="truncate text-[11px] font-semibold text-slate-100">
-                                {item.name}
-                              </div>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {filteredCatalog.length > visibleCount && (
-                      <button
-                        type="button"
-                        onClick={() => setVisibleCount((c) => c + 24)}
-                        className="w-full rounded-lg border border-slate-800 bg-slate-900 py-1.5 text-[11px] font-medium text-slate-300 hover:border-slate-700 hover:text-white"
-                      >
-                        Ver más modelos ({filteredCatalog.length - visibleCount} restantes)
-                      </button>
-                    )}
-                  </>
-                )}
-              </div>
-            )}
-
-            {/* TAB 2: BUILT-IN ROBOT (User's Favorite Preset) */}
+            {/* TAB: BUILT-IN ROBOT (User's Favorite Preset) */}
             {subTab === 'robot' && (
               <div className="space-y-3.5">
                 <div className="flex items-center justify-between gap-2 rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-3 py-2">
@@ -770,10 +526,7 @@ export function AvatarCreatorTab({
                   </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      setAvatarType('3d-custom');
-                      setSelectedCatalogId(null);
-                    }}
+                    onClick={() => setAvatarType('3d-custom')}
                     className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
                       avatarType === '3d-custom'
                         ? 'bg-cyan-500 text-slate-950'

@@ -442,20 +442,21 @@ export function Avatar3DCanvas({
     onCameraChangeRef.current = onCameraChange;
   }, [onCameraChange]);
 
-  // Live-sync camera sliders without rebuilding the 3D scene
+  // Live-sync camera sliders and per-avatar saved angle without rebuilding the 3D scene
   useEffect(() => {
-    if (!preset3d.camera) return;
-    camZoomRef.current = preset3d.camera.zoom || 1.0;
-    camOffsetYRef.current = preset3d.camera.offsetY || 0;
+    const cam = preset3d.camera ?? DEFAULT_CAMERA_CONFIG;
+    camZoomRef.current = cam.zoom ?? 1.0;
+    camOffsetYRef.current = cam.offsetY ?? 0;
     if (!draggingRef.current) {
-      dragRotYRef.current = preset3d.camera.rotY || 0;
-      dragRotXRef.current = preset3d.camera.rotX || 0;
+      dragRotYRef.current = cam.rotY ?? 0;
+      dragRotXRef.current = cam.rotX ?? 0;
     }
   }, [
     preset3d.camera?.zoom,
     preset3d.camera?.offsetY,
     preset3d.camera?.rotY,
     preset3d.camera?.rotX,
+    modelBuffer,
   ]);
 
   // Serialize non-camera robot appearance so camera slider changes don't trigger WebGL reload
